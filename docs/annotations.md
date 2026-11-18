@@ -1,19 +1,10 @@
 # Private source annotations
 
-Private source annotations are small, portable records attached to immutable Git
-source. They are intended for explanations, invariants, review notes, and questions.
-They are data, not instructions. Bodies may contain Markdown; clients must treat
-that content as untrusted data. The Chatworks annotation panel renders escaped
-plain text rather than interpreting HTML or links.
-
-This format is versioned. It is **not W3C Web Annotation or SARIF compliant**.
-
-## Reading and selecting source
-
-The browser source/annotation panel is `@jpahd/chatworks/source-annotations`.
-Other clients can use the same service without a browser. Virtual note rows are presentation, never inserted source. Every client
-must distinguish original immutable anchors from derived placement and must not
-silently treat stale/unplaced coordinates as current source locations.
+Annotations are private explanations, invariants, review notes or questions
+attached to immutable Git source. Bodies may contain Markdown: treat them as
+untrusted data, not instructions. Chatworks renders escaped plain text; virtual
+note rows are presentation, not source edits. This format is not W3C Web
+Annotation or SARIF compliant.
 
 ## Portable document schema
 
@@ -62,82 +53,48 @@ the commit/blob IDs are placeholders, so it is not an importable fixture:
 }
 ```
 
-The schema is:
+- `schemaVersion` is `1`. The portable `repository.id` is a UUID; each record's
+  `repositoryId` must match it. Before the first write, lists use a local
+  `namespace-…` ID and each empty export gets a fresh UUID without creating
+  storage. Neither is a remote repository identifier.
+- Each record has a UUID `id`, ISO timestamps, and a `revision` starting at 1 and
+  increasing on every update. `state` is `open` or `resolved`.
+- `author` requires a `kind` (`human` or `agent`) and `name`. Optional `sessionId`
+  and `model` are attribution, not authentication, attestation or request scope.
+- `body` is required. `category` is `explanation` (default), `invariant`, `review`
+  or `question`.
+- A `git` target records the original commit and blob, a repository-relative path
+  with `/` separators, and existing, ordered, **1-based inclusive** lines. The
+  export has no machine-location fields.
+- `quote.exact` is selected line content joined by `\n`; `prefix` and `suffix`
+  record up to three context lines on each side. `fingerprint` is a SHA-256 text anchor.
 
-- `schemaVersion` is the number `1`.
-- `repository.id` is the portable logical repository UUID. Every annotation's
-  `repositoryId` must equal it. A new local store allocates its UUID on first write.
-  Before that, lists return an ephemeral `namespace-…` ID; an empty export uses a
-  fresh UUID without creating storage. Empty exports therefore need not have a
-  stable ID. Neither form should be used to infer a remote repository identity.
-- `id` is an annotation UUID. `revision` starts at `1` and increases for every
-  update. `createdAt` and `updatedAt` are ISO timestamps.
-- `author.kind` is `human` or `agent`; `name` is required. `sessionId` and `model`
-  are optional labels. They are attribution supplied by the caller, not identity
-  authentication, model attestation, or proof of who generated the record.
-- `body` is required prose or code documentation. Explanations are first-class:
-  they can say what code does, why it exists, and how data flows; an annotation does
-  not need to be a finding. `category` is `explanation`, `invariant`, `review`, or
-  `question`, and defaults to `explanation`. `state` is `open` or `resolved`.
-- `target.kind` is `git`. `commit` and `blob` identify the immutable original
-  commit and blob. `path` is repository-relative, with `/` separators. `startLine`
-  and `endLine` are 1-based and inclusive.
-- `quote.exact` is the selected line text joined with `\n`; `prefix` and `suffix`
-  provide nearby context. The implementation records up to three surrounding lines
-  when available. `fingerprint` is a SHA-256 text anchor. `whitespace` is `exact` or
-  `trim-line-end`.
+## Placement
 
-A record contains no absolute checkout path, private storage path, hostname, or
-machine-specific location. `path` is the portable repository-relative path only.
+The original target is never rewritten. Matching is `exact` by default;
+`trim-line-end` removes only trailing spaces and tabs from selected lines when
+matching and fingerprinting. It preserves indentation and internal whitespace.
 
-## Line and whitespace rules
+Listing computes placement at the requested commit or the ephemeral `WORKTREE`
+projection. `WORKTREE` cannot be an original target.
 
-Line numbers start at **1**, not 0, and both ends of a range are included. A range
-must be ordered and must exist in the selected immutable Git blob. The original
-annotation target is never rewritten when a branch changes, a file is renamed, or
-text is edited.
+| Status | Meaning |
+| --- | --- |
+| `unchanged` | The same path and line range still match. |
+| `moved` | The anchor matches at a different range or after a tracked rename. |
+| `stale` | The file exists but the text anchor no longer matches. |
+| `unplaced` | The original object/path is unavailable, the file was deleted, or placement is ambiguous. |
 
-`exact` is the default. It preserves meaningful indentation, spaces, tabs, and
-internal whitespace. `trim-line-end` is an explicit opt-in: for matching and the
-fingerprint it removes only trailing spaces and tabs from each selected line. It
-does not strip leading indentation, collapse whitespace, normalize internal spaces,
-or make a semantic-validity claim. Newline characters are line separators rather
-than selected line content. A changed original quote can therefore be `stale` even
-when it looks similar.
-
-When listing at another commit, the service computes a derived placement and does
-not change the original record:
-
-- `unchanged`: the same path and range still match;
-- `moved`: the anchor matches at a different line or after a tracked rename;
-- `stale`: the file exists but the text anchor no longer matches;
-- `unplaced`: the original object/path is unavailable, the file was deleted, or the
-  anchor is ambiguous.
-
-Ambiguous matches are never silently relocated. Exact original snapshots retain
-original coordinates even for repeated text; changed repeated blocks require
-unambiguous context in both the original and current snapshots, in addition to
-diff projection. Code-block moves overlapping
-diff hunks are conservatively unplaced rather than guessed. Tracked renames can
-also be followed in the working tree; an untracked rename may remain unplaced.
-These statuses describe anchoring,
-not whether the prose remains semantically correct. `WORKTREE` is an ephemeral
-listing projection and is never accepted as the immutable original `target.commit`.
+The original snapshot keeps its coordinates even when text repeats. On another
+snapshot, repeated text needs unambiguous context in both snapshots as well as
+diff projection. Moves overlapping diff hunks may be unplaced instead of guessed.
+Tracked renames can be followed in `WORKTREE`; untracked renames may be unplaced.
+Placement does not certify that the note is still semantically correct.
 
 ## CLI
 
-After `npm ci && npm run build`, the source-checkout invocation is:
-
-```sh
-node packages/source-annotations/dist/bin.js --cwd /repo --data-dir /private/base list
-```
-
-`--cwd` defaults to the current directory. `--data-dir` selects the private base and
-otherwise `PI_WEBUI_ANNOTATIONS_DIR` is used by the service. If neither is set,
-the default is `~/.local/share/pi-webui/annotations`. This historical name is a
-storage compatibility contract, not an application dependency. The data directory
-must be outside every checkout and every `.git` ancestry. Tests and experiments
-must select a disposable private base explicitly, never use a live store.
+After [building the workspace](../README.md#build-and-verify), use the installed
+`source-annotations` bin or run `npm run --silent annotations -- <args>` from the root.
 
 Commands and flags:
 
@@ -151,125 +108,105 @@ export
 import
 ```
 
-All commands also accept `--cwd <path>`, `--data-dir <path>`, and `--help`.
-`list` uses `HEAD` by default; pass `--ref WORKTREE` for an ephemeral working-tree
-projection. `--include-resolved` is required to include resolved records. `--path`
-is a repository-relative filter.
+All commands accept `--cwd` (default: current directory), `--data-dir` and
+`--help`. Put command-specific flags after the command. `list` defaults to
+`HEAD`, excludes resolved notes, and accepts a repository-relative path filter.
+Use `--ref WORKTREE` for live placement.
 
-Mutation input is one bounded JSON object on stdin. `create` accepts the
-`AnnotationCreate` fields (`ref`, `path`, `startLine`, `endLine`, `body`, optional
-`category`, and optional `whitespace`). Its `ref` must identify an immutable commit;
-creation on `WORKTREE` is rejected. `update` accepts `id`, mandatory
-`expectedRevision`, and one or more of `body`, `category`, or `state`. `delete`
-accepts `id` and mandatory `expectedRevision`. The matching command-line options
-may override those two fields. `import` reads an `AnnotationExport` document from
-stdin. `export` writes it to stdout, so files are handled without a special file
-flag:
+Mutations read one JSON object from stdin:
+
+| Command | Input |
+| --- | --- |
+| `create` | `ref`, `path`, `startLine`, `endLine`, `body`; optional `category`, `whitespace` and `author`. Without author metadata, the CLI records `{ "kind": "agent", "name": "local-agent" }`. |
+| `update` | `id`, `expectedRevision` and at least one of `body`, `category`, `state`. |
+| `delete` | `id` and `expectedRevision`. |
+| `import` | A schema-1 `AnnotationExport` document. |
+
+The ID and revision flags override those fields for update/delete; stdin is
+still required. On revision conflict, re-read before deciding whether to retry.
+Conflicting changes are not merged.
 
 ```sh
-node packages/source-annotations/dist/bin.js --cwd /repo --data-dir /private/base export > /private/annotations.json
-node packages/source-annotations/dist/bin.js --cwd /other-repo --data-dir /private/other-base import < /private/annotations.json
+(umask 077; npm run --silent annotations -- --cwd /repo --data-dir /private/base export > /private/annotations.json)
+npm run --silent annotations -- --cwd /other-repo --data-dir /private/other-base import < /private/annotations.json
 ```
 
-Successful commands write one JSON result to stdout and no logs. Failures write one
-JSON object such as `{"error":"Annotation revision conflict"}` to stderr and exit
-nonzero. Unknown commands and flags are rejected. JSON stdin is bounded before a
-mutation is attempted; malformed or oversized input has no storage side effect.
-Ordinary mutation stdin is limited to 1 MiB; import stdin permits 17 MiB so its byte
-limit accommodates a bounded service export (16 MiB JSON plus framing whitespace).
-The store allows up to 1,000 records, 64 KiB UTF-8 per body, and 256 KiB per quote
-field. Original source files must be complete regular UTF-8 text blobs no larger
-than 512 KiB. Oversized or binary targets are rejected, not silently truncated.
-Git invocations use argument vectors, not inferred shell command strings, and the
-annotation service disables Git's lazy object fetching and replacement objects.
-Inherited Git redirection variables are removed, so preview and anchor reads use
-the requested repository and the actual objects named by their hashes.
+Commands return one JSON result on stdout, or one JSON error on stderr with a
+nonzero exit. Unknown flags and malformed or oversized stdin are rejected before
+mutation. Help is plain text and does not access storage.
 
-Expensive annotation operations are serialized per service instance, with at most
-eight active/queued requests and a ten-second queue-age limit. Git work has a
-20-second aggregate budget and a 4,096-command ceiling; individual commands are
-limited to ten seconds. Cached resolver loops also check the work budget, and
-source/blob/patch caches retain at most eight entries each. Exhaustion fails the
-operation explicitly rather than publishing partially verified placements. Large
-imports may need smaller batches even when the document fits the byte limit.
-These bounds are resource controls, not an operating-system sandbox.
+## Resource limits
 
-A create caller can put an optional `author` object in its JSON input or provide the
-CLI author flags. If omitted, the CLI records `{ "kind": "agent", "name":
-"local-agent" }`. This is explicitly self-reported provenance, not an attestation.
+| Resource | Limit |
+| --- | --- |
+| CLI mutation stdin | 1 MiB; import 17 MiB including framing/whitespace |
+| Stored document / portable document | 16 MiB each |
+| Records | 1,000 |
+| UTF-8 bytes per body / path / quote field | 64 KiB / 4 KiB / 256 KiB |
+| Original source | Complete regular UTF-8 blob, at most 512 KiB; no binary or truncated targets |
+| Per-service expensive operations | Serialized; at most eight active/queued, ten-second queue age |
+| Git work | 20 seconds and 4,096 commands aggregate; ten seconds per command |
+| Resolver caches | Eight entries each for source/blob/patch; cached loops still check the budget |
 
-Optimistic lifecycle checks are mandatory. Read the current `revision`, send that
-exact value to `update` or `delete`, and retry only after re-reading and deciding
-what the new write should mean. A stale revision is a conflict; it is not silently
-merged.
+Budget exhaustion refuses the operation, not a partial set of verified placements.
+Large imports may need smaller batches even within the byte limit. The
+[shared Git runner](../packages/repository-core/README.md#bounds-and-refusals)
+uses argument vectors and disables inherited redirection, lazy object fetching
+and replacement objects. These controls are not an OS sandbox.
 
 ## Storage, identity, and portability
 
-The store is private application data rather than source data. It is kept outside
-checkouts, in a per-repository namespace below the configured base. Linked worktrees
-share identity because the namespace key is derived from Git's canonical
-`--git-common-dir`, not from an individual checkout path. The first write creates a
-local repository UUID; this UUID is portable metadata, while the CommonDir-derived
-namespace is local storage identity.
+Storage is lazy. The service constructor or CLI `--data-dir` takes precedence
+over `PI_WEBUI_ANNOTATIONS_DIR`, then `~/.local/share/pi-webui/annotations`. The
+historical name is a storage contract, not an application dependency. The base
+must be outside every checkout and `.git` ancestry. **Use an explicit disposable
+private base for tests and experiments; never use a live store.**
 
-Export/import is deliberately explicit. Import verifies every annotation's original
-commit, blob, path, line range, quote, fingerprint, and whitespace policy against
-Git before it writes anything. It remaps the imported record's `repositoryId` to the
-receiving store's local repository UUID and rejects malformed documents, duplicate
-IDs, anchor failures, and conflicting ID reuse. Accepted UUIDs, Git object IDs,
-and fingerprints are canonicalized to lowercase; case variants cannot bypass
-duplicate checks. The immutable commit/blob must be
-available in the receiving repository; an export is not a promise that arbitrary
-repositories can accept the record.
+The local namespace is the SHA-256 of Git's canonical `--git-common-dir`, so
+linked worktrees share identity. The first write allocates a separate, portable
+repository UUID. Import verifies each original commit, blob, path, range, quote,
+fingerprint and whitespace policy against the receiving repository before
+writing. It remaps `repositoryId`, skips identical existing records and rejects
+duplicate input IDs or conflicting ID reuse. UUIDs, Git object IDs and
+fingerprints are canonicalized to lowercase. The receiving repository must
+contain the original Git objects.
 
-Each namespace contains one self-contained `annotations.json`, including the UUID
-and records; there is no identity sidecar. Existing storage directories must have
-mode `0700`, and files `0600`; the service does not silently chmod unrelated existing
-directories. Writes use an exclusive `<namespace>.lock` directory and atomic
-private temporary-file rename. Readers tolerate only recognized private
-`annotations.json.<uuid>.tmp` files beside the committed document; they never use
-temporaries as authoritative data. Unknown files inside a namespace, malformed
-records, duplicate IDs, cross-repository records, and symlinks fail closed.
+Each namespace contains one `annotations.json` with `schemaVersion`,
+`repositoryId` and `annotations`; there is no sidecar or write on read.
+Existing store directories must be `0700`, files `0600`. Writers use an exclusive
+sibling `<namespace>.lock` directory and atomic private temporary-file rename.
+Readers ignore recognized private `annotations.json.<uuid>.tmp` files. Unknown
+files, symlinks, malformed records, duplicate IDs and cross-repository records
+fail closed. The service does not silently change existing permissions.
 
-Readers briefly retry an active first-write initialization instead of mistaking
-its unpublished document for lost data. A lock that remains busy is an explicit
-retry/recovery error. After confirming all relevant writers are stopped,
-a stale lock directory can be removed manually. Do not delete `annotations.json`
-to clear a lock. If a namespace exists but its committed document is missing,
-restore a known-good backup; an interrupted first initialization with no committed
-data also requires explicit recovery. Removing the entire namespace is not
-reliably distinguishable from a new installation, so backups are still essential.
-No automatic orphan-temp promotion or data reconstruction is attempted.
+### Recovery and privacy
 
-Canonical roots are fixed on first access and later symlink replacements rejected.
-No-follow final-file descriptors and bounded reads close simple redirection gaps;
-this is not complete OS-level isolation against a same-user process racing ancestor
-replacement. Filesystem policy failures remain visible and are not silently retried.
+Readers briefly retry unpublished first writes. If a lock stays busy, confirm
+all relevant writers are stopped before manually removing a stale lock. Do not
+delete `annotations.json` to clear a lock. If an existing namespace is missing
+its committed document (including after interrupted initialization), recovery is
+manual: restore a known-good backup. Temporaries are never promoted and data is
+never reconstructed automatically. Losing the entire namespace can look like
+a fresh install.
 
-Privacy here means annotations are not ordinarily committed with project source.
-It does not protect data from trusted host processes, administrator access, filesystem
-snapshots, or machine backups. Use a manually controlled backup of the private data
-base, made while writers are stopped; do not treat Git commits as an annotation
-backup. Keep exported files private as they contain source quotes and prose.
+Canonical roots are fixed on first access, with later symlink replacements
+rejected. No-follow final opens and bounded reads are not complete isolation
+against same-user ancestor races. Failures remain visible. Back up the private
+base while writers are stopped; Git commits are not annotation backups. Exports
+contain source quotes and prose. Trusted processes, administrators, filesystem
+snapshots and machine backups can still see private data.
 
-## Clients, RPC and editor integrations
+## Client integration
 
-`@jpahd/source-annotations/contracts` exposes the neutral `AnnotationClient` interface;
-the service supplies list/create/update/delete/export/import methods. A host binds
-repository selection, authenticated author, request scope, read/write authority and
-transport. A browser read-only property is presentation, not server authorization.
-Private prose and source quotes must not be copied into ordinary audit logs.
+Bind `AnnotationClient` from `@jpahd/source-annotations/contracts` to a host-scoped
+service or bridge; the service additionally offers import/export. See the
+[client example](../packages/source-annotations/README.md#neutral-contracts-contracts).
+The host supplies authenticated identity, repository scope and read/write
+authority. Read-only UI is not authorization. Keep bodies and quotes out of
+ordinary audit logs.
 
-Repokit does not provide an annotation RPC server. git-chat has no annotation RPCs;
-a host implementing a bridge must bind its own authentication, request scope and
-mutation policy. Using git-chat must not automatically upload or synchronize local
-private notes.
-
-A compatible Node editor host can call the service directly; other hosts can use
-a CLI or an explicitly implemented RPC bridge. Neither editor plugin nor a new
-persistent browser backend is provided by Repokit.
-
-Agents can invoke the JSON CLI without a UI session. Provide author/session/model
-metadata when useful, treat it as self-reporting, and inspect every JSON result.
-Clients must preserve immutable targets, display the requested ref/side, surface
-stale/unplaced results, escape bodies as data, and retain revision conflict checks.
+Chatworks supplies `@jpahd/chatworks/source-annotations`; editors can embed the
+Node service or call a host-owned CLI/bridge. Repokit and git-chat supply no
+annotation RPC, and notes must not be automatically uploaded or synchronized.
+Clients should show the requested ref/side, keep stale/unplaced notes separate
+from current source coordinates, and surface revision conflicts.
