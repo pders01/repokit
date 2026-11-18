@@ -54,9 +54,21 @@ diff -u src/gen/gitchat/v1/repo_pb.ts .sync/gen/gitchat/v1/repo_pb.ts
 ```
 
 The remote plugin may require registry access. Review descriptor/API differences
-before replacing generated files; do not hand-edit embedded descriptors. Retain
-the legacy fixture and update the current fixture's schema revision, hashes and
-independently captured canonical descriptors when changing schemas.
+before replacing generated files; do not hand-edit embedded descriptors.
+
+For an approved schema change:
+
+1. Keep the legacy fixture unchanged. Update the current fixture with the
+   selected git-chat revision, independently captured canonical descriptors,
+   artifact provenance and hashes. Update any affected Go metadata captures.
+2. In [protocol.test.mjs](../test/protocol.test.mjs), revise the exact legacy
+   comparisons only for the approved differences. This includes descriptor
+   deltas, runtime/declaration export sets and any source/schema hashes that
+   were expected to match the historical snapshot. Keep the independent
+   current-descriptor comparison and current generated-file hash checks.
+3. Extend the wire/JSON and [public type](../test/public-api.ts) checks for the
+   changed contract. For an additive field, cover older-server omission and
+   binary unknown-field preservation as appropriate.
 
 ```sh
 npm run check
