@@ -76,7 +76,10 @@ The original target is never rewritten. Matching is `exact` by default;
 matching and fingerprinting. It preserves indentation and internal whitespace.
 
 Listing computes placement at the requested commit or the ephemeral `WORKTREE`
-projection. `WORKTREE` cannot be an original target.
+projection. `WORKTREE` cannot be an original target. Use it only with trusted
+local Git configuration and attributes; Git compares the index and working files
+and may apply configured filters. The runner is not a sandbox for local Git
+configuration.
 
 | Status | Meaning |
 | --- | --- |
@@ -87,9 +90,14 @@ projection. `WORKTREE` cannot be an original target.
 
 The original snapshot keeps its coordinates even when text repeats. On another
 snapshot, repeated text needs unambiguous context in both snapshots as well as
-diff projection. Moves overlapping diff hunks may be unplaced instead of guessed.
-Tracked renames can be followed in `WORKTREE`; untracked renames may be unplaced.
-Placement does not certify that the note is still semantically correct.
+diff projection. Actual context lines (including blank lines) come from the
+verified original blob; the stored quote fields are unchanged. Moves overlapping
+diff hunks may be unplaced instead of guessed. Cross-path placement requires a
+Git rename with no other newly introduced path in the comparison: another
+addition or rename destination may be an alternative, so Git's pairing alone is
+not trusted. Tracked renames can be followed in `WORKTREE`; untracked renames may
+be unplaced. Placement does not certify that the note is still semantically
+correct.
 
 ## CLI
 
@@ -111,7 +119,7 @@ import
 All commands accept `--cwd` (default: current directory), `--data-dir` and
 `--help`. Put command-specific flags after the command. `list` defaults to
 `HEAD`, excludes resolved notes, and accepts a repository-relative path filter.
-Use `--ref WORKTREE` for live placement.
+Use `--ref WORKTREE` for live placement in trusted local repositories only.
 
 Mutations read one JSON object from stdin:
 
@@ -149,10 +157,16 @@ mutation. Help is plain text and does not access storage.
 | Resolver caches | Eight entries each for source/blob/patch; cached loops still check the budget |
 
 Budget exhaustion refuses the operation, not a partial set of verified placements.
-Large imports may need smaller batches even within the byte limit. The
+For mutations, the Git budget ends before the writer lock and publication; a
+budget refusal means the mutation did not publish. Service calls own their Git
+budget and must not be wrapped in another `withGitBudget`. Node import checks
+queue capacity before validating and taking a bounded snapshot of plain JSON
+input. Large imports may need smaller batches even within the byte limit. The
+merged store must still fit the stored-document limit. The
 [shared Git runner](../packages/repository-core/README.md#bounds-and-refusals)
-uses argument vectors and disables inherited redirection, lazy object fetching
-and replacement objects. These controls are not an OS sandbox.
+requires Git 2.45 or later, uses argument vectors and disables inherited
+redirection, lazy object fetching, replacement objects and fsmonitor. These
+controls are not an OS sandbox.
 
 ## Storage, identity, and portability
 
@@ -181,12 +195,15 @@ fail closed. The service does not silently change existing permissions.
 
 ### Recovery and privacy
 
-Readers briefly retry unpublished first writes. If a lock stays busy, confirm
-all relevant writers are stopped before manually removing a stale lock. Do not
-delete `annotations.json` to clear a lock. If an existing namespace is missing
-its committed document (including after interrupted initialization), recovery is
-manual: restore a known-good backup. Temporaries are never promoted and data is
-never reconstructed automatically. Losing the entire namespace can look like
+Readers briefly retry unpublished first writes. If an error says changes were
+published, do not retry the mutation: re-read the store to confirm its state.
+A failed post-publication check or lock cleanup does not undo the rename. If a
+lock stays busy, confirm all relevant writers are stopped before manually
+removing a stale lock. Do not delete `annotations.json` to clear a lock. If an
+existing namespace is missing its committed document (including after
+interrupted initialization), recovery is manual: restore a known-good backup.
+Temporaries are never promoted and data is never reconstructed automatically.
+Losing the entire namespace can look like
 a fresh install.
 
 Canonical roots are fixed on first access, with later symlink replacements

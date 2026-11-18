@@ -14,6 +14,7 @@ import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { assertGitBudget, withGitBudget } from "@jpahd/repository-core/git";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { types } from "node:util";
 import type {
   AnnotationAuthor,
   AnnotationCategory,
@@ -80,7 +81,7 @@ export class AnnotationService {
 
   async list(cwd: string, query: AnnotationQuery = {}): Promise<AnnotationList> {
     assertQuery(query);
-    return this.withExpensiveGuard(async () => {
+    return this.withExpensiveGuard(() => withGitBudget(async () => {
       const context = await this.context(cwd);
       const stored = await this.loadForReader(context);
       const repositoryId = stored?.repositoryId || context.displayId;
@@ -100,24 +101,28 @@ export class AnnotationService {
         items.push({ annotation: clone(annotation), placement });
       }
       return { repositoryId, ref, items };
-    });
+    }));
   }
 
   async create(cwd: string, input: AnnotationCreate, author: AnnotationAuthor): Promise<SourceAnnotation> {
     assertCreate(input);
     assertAuthor(author);
     return this.withExpensiveGuard(async () => {
-      const target = await createGitTarget(cwd, {
-        ref: input.ref,
-        path: input.path,
-        startLine: input.startLine,
-        endLine: input.endLine,
-        whitespace: input.whitespace,
+      // Let the budget finish (including its final deadline check) before any
+      // filesystem mutation. Publication cannot be refused by an expired budget.
+      const { target, context } = await withGitBudget(async () => {
+        const target = await createGitTarget(cwd, {
+          ref: input.ref,
+          path: input.path,
+          startLine: input.startLine,
+          endLine: input.endLine,
+          whitespace: input.whitespace,
+        });
+        assertTarget(target);
+        return { target, context: await this.context(cwd) };
       });
-      assertTarget(target);
-      const context = await this.context(cwd);
-      return this.withLock(context, async () => {
-        const document = await this.loadOrCreate(context);
+      return this.withLock(context, async (markPublished) => {
+        const { document, initialize } = await this.loadOrCreate(context);
         if (document.annotations.length >= MAX_RECORDS) throw new Error("Annotation record limit exceeded");
         const now = new Date().toISOString();
         const annotation: SourceAnnotation = {
@@ -134,7 +139,7 @@ export class AnnotationService {
         };
         assertAnnotation(annotation);
         document.annotations.push(annotation);
-        await this.save(context, document);
+        await this.save(context, document, markPublished, initialize);
         return clone(annotation);
       });
     });
@@ -143,8 +148,8 @@ export class AnnotationService {
   async update(cwd: string, input: AnnotationUpdate): Promise<SourceAnnotation> {
     assertUpdate(input);
     const id = normalizeId(input.id);
-    const context = await this.context(cwd);
-    return this.withLock(context, async () => {
+    const context = await withGitBudget(() => this.context(cwd));
+    return this.withLock(context, async (markPublished) => {
       const document = await this.load(context);
       if (!document) throw new Error("Annotation not found");
       const index = document.annotations.findIndex((candidate) => candidate.id === id);
@@ -161,7 +166,7 @@ export class AnnotationService {
       };
       assertAnnotation(updated);
       document.annotations[index] = updated;
-      await this.save(context, document);
+      await this.save(context, document, markPublished);
       return clone(updated);
     });
   }
@@ -170,21 +175,21 @@ export class AnnotationService {
     assertId(id);
     assertRevision(expectedRevision);
     const normalizedId = normalizeId(id);
-    const context = await this.context(cwd);
-    return this.withLock(context, async () => {
+    const context = await withGitBudget(() => this.context(cwd));
+    return this.withLock(context, async (markPublished) => {
       const document = await this.load(context);
       if (!document) throw new Error("Annotation not found");
       const index = document.annotations.findIndex((candidate) => candidate.id === normalizedId);
       if (index < 0) throw new Error("Annotation not found");
       if (document.annotations[index]!.revision !== expectedRevision) throw new Error("Annotation revision conflict");
       document.annotations.splice(index, 1);
-      await this.save(context, document);
+      await this.save(context, document, markPublished);
       return { deleted: true };
     });
   }
 
   async export(cwd: string): Promise<AnnotationExport> {
-    return this.withExpensiveGuard(async () => {
+    return this.withExpensiveGuard(() => withGitBudget(async () => {
       const context = await this.context(cwd);
       const document = await this.loadForReader(context);
       const result: AnnotationExport = {
@@ -192,46 +197,45 @@ export class AnnotationService {
         // Lists may use a deterministic ephemeral display id, but a portable
         // empty export must carry a logical UUID rather than a namespace hash.
         repository: { id: document?.repositoryId || crypto.randomUUID() },
-        annotations: document?.annotations.map(clone) || [],
+        annotations: document?.annotations || [],
       };
-      assertExport(result);
       const bytes = Buffer.byteLength(JSON.stringify(result), "utf8");
       if (bytes > MAX_EXPORT_BYTES) throw new Error("Annotation export limit exceeded");
       return result;
-    });
+    }));
   }
 
   async import(cwd: string, document: unknown): Promise<{ imported: number; skipped: number }> {
+    // Check admission before the bounded, synchronous snapshot. Like the other
+    // operations, import takes its queue slot before its first await.
+    this.assertExpensiveCapacity();
     const incoming = parseExport(document);
     return this.withExpensiveGuard(async () => {
-      const context = await this.context(cwd);
-      // Anchor verification intentionally happens before taking the write lock and
-      // before identity creation: a bad portable document has no side effects.
-      const verified: SourceAnnotation[] = [];
-      const seen = new Set<string>();
-      for (const original of incoming.annotations) {
-        assertGitBudget();
-        if (seen.has(original.id)) throw new Error("Import contains duplicate annotation ids");
-        seen.add(original.id);
-        const target = await createGitTarget(cwd, {
-          ref: original.target.commit,
-          path: original.target.path,
-          startLine: original.target.startLine,
-          endLine: original.target.endLine,
-          whitespace: original.target.whitespace,
-        });
-        assertTarget(target);
-        if (!sameTarget(target, original.target)) throw new Error(`Import anchor verification failed for ${original.id}`);
-        verified.push(clone(original));
-      }
+      const context = await withGitBudget(async () => {
+        const context = await this.context(cwd);
+        // Verify before taking the write lock or allocating a repository UUID.
+        for (const original of incoming.annotations) {
+          assertGitBudget();
+          const target = await createGitTarget(cwd, {
+            ref: original.target.commit,
+            path: original.target.path,
+            startLine: original.target.startLine,
+            endLine: original.target.endLine,
+            whitespace: original.target.whitespace,
+          });
+          assertTarget(target);
+          if (!sameTarget(target, original.target)) throw new Error(`Import anchor verification failed for ${original.id}`);
+        }
+        return context;
+      });
 
-      return this.withLock(context, async () => {
-        const local = await this.loadOrCreate(context);
+      return this.withLock(context, async (markPublished) => {
+        const { document: local, initialize } = await this.loadOrCreate(context);
         const byId = new Map(local.annotations.map((annotation) => [annotation.id, annotation]));
         let imported = 0;
         let skipped = 0;
         const additions: SourceAnnotation[] = [];
-        for (const original of verified) {
+        for (const original of incoming.annotations) {
           const remapped = { ...original, repositoryId: local.repositoryId };
           const existing = byId.get(remapped.id);
           if (existing) {
@@ -244,9 +248,9 @@ export class AnnotationService {
           }
         }
         if (local.annotations.length + additions.length > MAX_RECORDS) throw new Error("Annotation record limit exceeded");
-        if (additions.length > 0) {
+        if (initialize || additions.length > 0) {
           local.annotations.push(...additions);
-          await this.save(context, local);
+          await this.save(context, local, markPublished, initialize);
         }
         return { imported, skipped };
       });
@@ -276,12 +280,23 @@ export class AnnotationService {
 
   private async loadForReader(context: Context): Promise<StoredDocument | undefined> {
     const deadline = Date.now() + INITIALIZATION_RETRY_MS;
+    const initial = await this.load(context).catch((error: unknown) => {
+      if (!isMissingData(error)) throw error;
+      return undefined;
+    });
+    if (initial) return initial;
     while (true) {
+      const locked = await this.initializationLockActive(context);
+      // Always load again after observing the lock: a first writer can publish
+      // and unlock between the initial miss and this observation.
       try {
         const document = await this.load(context);
-        if (document !== undefined || !(await this.initializationLockActive(context))) return document;
+        if (document !== undefined || !locked) return document;
       } catch (error) {
-        if (!isMissingData(error) || !(await this.initializationLockActive(context))) throw error;
+        if (!isMissingData(error)) throw error;
+        // A writer might have started after the unlocked probe. Recheck before
+        // reporting missing committed data, including another possible handoff.
+        if (!locked && !(await this.initializationLockActive(context))) return this.load(context);
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw busyInitializationError();
@@ -324,30 +339,31 @@ export class AnnotationService {
     return parseStored(await readJson(context.annotationsPath, MAX_FILE_BYTES));
   }
 
-  private async loadOrCreate(context: Context): Promise<StoredDocument> {
-    const namespaceExisted = Boolean(await safeLstat(context.directory));
-    await ensurePrivateDirectory(this.base, true);
-    await ensurePrivateDirectory(context.directory, true);
-    if (namespaceExisted) {
-      const current = await this.load(context);
-      if (current) return current;
-      throw new Error("Annotation data is missing");
-    }
-    // Do not overwrite anything that appeared between the initial probe and
-    // directory creation; that case is initialized/corrupt data, not empty.
-    if ((await readdir(context.directory)).length !== 0) {
-      throw new Error("Annotation namespace was initialized concurrently");
-    }
-    const document: StoredDocument = { schemaVersion: 1, repositoryId: crypto.randomUUID(), annotations: [] };
-    // UUID and records are published together; no identity sidecar can mask a
-    // missing committed data file as an initialized empty store.
-    await this.save(context, document);
-    return document;
+  private async loadOrCreate(context: Context): Promise<{ document: StoredDocument; initialize: boolean }> {
+    const document = await this.load(context);
+    if (document) return { document, initialize: false };
+    return {
+      document: { schemaVersion: 1, repositoryId: crypto.randomUUID(), annotations: [] },
+      initialize: true,
+    };
   }
 
-  private async save(context: Context, document: StoredDocument): Promise<void> {
+  private async save(
+    context: Context, document: StoredDocument, markPublished: () => void, initialize = false,
+  ): Promise<void> {
     assertStored(document);
-    await writeAtomic(context.annotationsPath, `${JSON.stringify(document)}\n`, MAX_FILE_BYTES);
+    const content = `${JSON.stringify(document)}\n`;
+    if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) throw new Error("Annotation storage file is too large");
+    if (initialize) {
+      // Publish the UUID and initial records together. Refuse a namespace that
+      // appeared after the read; an existing empty directory is not fresh data.
+      assertCanonicalPath(context.directory);
+      await mkdir(context.directory, { mode: 0o700 });
+      if ((await readdir(context.directory)).length !== 0) {
+        throw new Error("Annotation namespace was initialized concurrently");
+      }
+    }
+    await writeAtomic(context.annotationsPath, content, markPublished);
   }
 
   private async initializationLockActive(context: Context): Promise<boolean> {
@@ -358,8 +374,12 @@ export class AnnotationService {
     return true;
   }
 
-  private async withExpensiveGuard<T>(operation: () => Promise<T>): Promise<T> {
+  private assertExpensiveCapacity(): void {
     if (this.expensivePending >= 8) throw new Error("Annotation service is busy; retry later");
+  }
+
+  private async withExpensiveGuard<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertExpensiveCapacity();
     this.expensivePending++;
     const queuedAt = performance.now();
     let release!: () => void;
@@ -368,14 +388,14 @@ export class AnnotationService {
     await previous;
     try {
       if (performance.now() - queuedAt > 10_000) throw new Error("Annotation request expired while waiting; retry later");
-      return await withGitBudget(operation);
+      return await operation();
     } finally {
       this.expensivePending--;
       release();
     }
   }
 
-  private async withLock<T>(context: Context, operation: () => Promise<T>): Promise<T> {
+  private async withLock<T>(context: Context, operation: (markPublished: () => void) => Promise<T>): Promise<T> {
     await ensurePrivateDirectory(this.base, true);
     try {
       await mkdir(context.lockPath, { mode: 0o700 });
@@ -385,13 +405,31 @@ export class AnnotationService {
       }
       throw error;
     }
+    let published = false;
+    let failure: { error: unknown } | undefined;
     try {
       const lockState = await lstat(context.lockPath);
       if (!lockState.isDirectory() || lockState.isSymbolicLink()) throw new Error("Annotation lock is not private");
       assertMode(lockState.mode, 0o700, "Annotation lock");
-      return await operation();
+      return await operation(() => { published = true; });
+    } catch (error) {
+      const reported = published
+        ? new Error("Annotation changes were published, but a post-publication step failed; do not retry the mutation; re-read storage", { cause: error })
+        : error;
+      failure = { error: reported };
+      throw reported;
     } finally {
-      await rmdir(context.lockPath);
+      try {
+        await rmdir(context.lockPath);
+      } catch (error) {
+        const status = published
+          ? "Annotation changes were published; do not retry the mutation; re-read storage"
+          : "No annotation changes were published";
+        const original = failure ? `; operation error: ${failure.error instanceof Error ? failure.error.message : String(failure.error)}` : "";
+        throw new Error(`Annotation lock cleanup failed. ${status}; stale locks require manual recovery${original}`, {
+          cause: failure ? new AggregateError([failure.error, error]) : error,
+        });
+      }
     }
   }
 }
@@ -504,15 +542,6 @@ function normalizeStoredIds(value: unknown): void {
   }
 }
 
-function normalizeExportIds(value: unknown): void {
-  if (!isRecord(value)) return;
-  const repository = value.repository;
-  if (isRecord(repository)) lowercaseField(repository, "id");
-  if (Array.isArray(value.annotations)) {
-    for (const annotation of value.annotations) normalizeAnnotationIds(annotation);
-  }
-}
-
 function normalizeAnnotationIds(value: unknown): void {
   if (!isRecord(value)) return;
   lowercaseField(value, "id");
@@ -543,25 +572,42 @@ function parseStored(value: unknown): StoredDocument {
   return value as StoredDocument;
 }
 
-function assertExport(document: AnnotationExport): void {
-  assertPlainObject(document, "Annotation export");
-  assertKeys(document, ["schemaVersion", "repository", "annotations"]);
-  if (document.schemaVersion !== SCHEMA_VERSION) throw new Error("Unsupported annotation export schema");
-  assertPlainObject(document.repository, "Annotation export repository");
-  assertKeys(document.repository, ["id"]);
-  if (typeof document.repository.id !== "string" || !UUID.test(document.repository.id)) throw new Error("Invalid annotation repository id");
-  if (!Array.isArray(document.annotations) || document.annotations.length > MAX_RECORDS) throw new Error("Invalid annotation export records");
-  for (const annotation of document.annotations) assertAnnotation(annotation);
-  for (const annotation of document.annotations) if (annotation.repositoryId !== document.repository.id) throw new Error("Annotation repository id mismatch");
-}
-
 function parseExport(value: unknown): AnnotationExport {
-  const normalized = clone(value);
-  normalizeExportIds(normalized);
-  assertExport(normalized as AnnotationExport);
-  const serialized = JSON.stringify(normalized);
-  if (Buffer.byteLength(serialized, "utf8") > MAX_EXPORT_BYTES) throw new Error("Annotation import limit exceeded");
-  return normalized as AnnotationExport;
+  assertPlainObject(value, "Annotation export");
+  assertKeys(value, ["schemaVersion", "repository", "annotations"]);
+  if (value.schemaVersion !== SCHEMA_VERSION) throw new Error("Unsupported annotation export schema");
+  assertPlainObject(value.repository, "Annotation export repository");
+  assertKeys(value.repository, ["id"]);
+  if (typeof value.repository.id !== "string" || !UUID.test(value.repository.id)) throw new Error("Invalid annotation repository id");
+  if (types.isProxy(value.annotations) || !Array.isArray(value.annotations) || value.annotations.length > MAX_RECORDS) {
+    throw new Error("Invalid annotation export records");
+  }
+
+  const document: AnnotationExport = {
+    schemaVersion: 1,
+    repository: { id: value.repository.id.toLowerCase() },
+    annotations: [],
+  };
+  let size = Buffer.byteLength(JSON.stringify(document), "utf8");
+  const seen = new Set<string>();
+  for (let index = 0; index < value.annotations.length; index++) {
+    const element = Object.getOwnPropertyDescriptor(value.annotations, index);
+    if (!element?.enumerable || !("value" in element)) throw new Error("Invalid annotation export records");
+    const annotation = element.value as SourceAnnotation;
+    assertAnnotation(annotation);
+    // Only validated, bounded data fields reach the serializer. Measure one
+    // record at a time, including JSON escapes, before retaining a copy.
+    const serialized = JSON.stringify(annotation);
+    size += Buffer.byteLength(serialized, "utf8") + (index === 0 ? 0 : 1);
+    if (size > MAX_EXPORT_BYTES) throw new Error("Annotation import limit exceeded");
+    const copy = JSON.parse(serialized) as SourceAnnotation;
+    normalizeAnnotationIds(copy);
+    if (copy.repositoryId !== document.repository.id) throw new Error("Annotation repository id mismatch");
+    if (seen.has(copy.id)) throw new Error("Import contains duplicate annotation ids");
+    seen.add(copy.id);
+    document.annotations.push(copy);
+  }
+  return document;
 }
 
 function assertCategory(value: unknown): asserts value is AnnotationCategory {
@@ -594,14 +640,22 @@ function assertRevision(value: unknown): asserts value is number { if (typeof va
 function assertId(value: unknown): asserts value is string { if (typeof value !== "string" || !UUID.test(value)) throw new Error("Invalid annotation id"); }
 function boundedString(value: unknown, label: string, maxBytes: number, nonEmpty: boolean): asserts value is string {
   if (typeof value !== "string") throw new Error(`Invalid ${label}`);
-  if ((nonEmpty && value.length === 0) || Buffer.byteLength(value, "utf8") > maxBytes || value.includes("\0")) throw new Error(`Invalid ${label}`);
+  if ((nonEmpty && value.length === 0) || value.length > maxBytes || Buffer.byteLength(value, "utf8") > maxBytes || value.includes("\0")) throw new Error(`Invalid ${label}`);
 }
 function assertPlainObject(value: unknown, label: string): asserts value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error(`Invalid ${label}`);
+  if (!value || typeof value !== "object" || types.isProxy(value) || Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Object.prototype) throw new Error(`Invalid ${label}`);
 }
 function assertKeys(value: Record<string, unknown>, allowed: string[]): void {
-  const expected = new Set(allowed);
-  for (const key of Object.keys(value)) if (!expected.has(key)) throw new Error(`Unknown annotation field: ${key}`);
+  for (const key in value) {
+    if (Object.hasOwn(value, key) && !allowed.includes(key)) throw new Error(`Unknown annotation field: ${key.slice(0, 128)}`);
+  }
+  for (const key of allowed) {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (field && (!field.enumerable || !("value" in field))) throw new Error(`Invalid annotation field: ${key}`);
+  }
+  // JSON serialization consults toJSON even when that property is hidden.
+  if (Object.hasOwn(value, "toJSON")) throw new Error("Unknown annotation field: toJSON");
 }
 function sameTarget(left: GitAnnotationTarget, right: GitAnnotationTarget): boolean { return sameJson(left, right); }
 function sameJson(left: unknown, right: unknown): boolean { return stableJson(left) === stableJson(right); }
@@ -663,8 +717,7 @@ async function readDescriptor(handle: Awaited<ReturnType<typeof open>>, maxBytes
   }
   return result;
 }
-async function writeAtomic(path: string, content: string, maxBytes: number): Promise<void> {
-  if (Buffer.byteLength(content, "utf8") > maxBytes) throw new Error("Annotation storage file is too large");
+async function writeAtomic(path: string, content: string, markPublished: () => void): Promise<void> {
   const parent = dirname(path);
   await ensurePrivateDirectory(parent, false);
   const existing = await safeLstat(path);
@@ -673,14 +726,19 @@ async function writeAtomic(path: string, content: string, maxBytes: number): Pro
   const temporary = `${path}.${crypto.randomUUID()}.tmp`;
   try {
     await writeFile(temporary, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    const state = await lstat(temporary);
+    if (!state.isFile() || state.isSymbolicLink()) throw new Error("Annotation temporary file was replaced");
+    assertMode(state.mode, 0o600, "Annotation temporary file");
+    assertCanonicalPath(parent);
     await rename(temporary, path);
-    const state = await lstat(path);
-    if (!state.isFile() || state.isSymbolicLink()) throw new Error("Annotation storage file was replaced");
-    assertMode(state.mode, 0o600, "Annotation storage file");
   } catch (error) {
     await unlink(temporary).catch(() => undefined);
     throw error;
   }
+  markPublished();
+  const state = await lstat(path);
+  if (!state.isFile() || state.isSymbolicLink()) throw new Error("Annotation storage file was replaced");
+  assertMode(state.mode, 0o600, "Annotation storage file");
 }
 async function ensurePrivateDirectory(path: string, create: boolean): Promise<void> {
   assertCanonicalPath(path);

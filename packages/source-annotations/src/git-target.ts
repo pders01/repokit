@@ -12,6 +12,7 @@ import { runGit, type GitResult } from "@jpahd/repository-core/git";
 const MAX_BLOB_BYTES = 512 * 1024;
 const MAX_COMMAND_OUTPUT = 2 * 1024 * 1024;
 const MAX_SMALL_OUTPUT = 64 * 1024;
+const CONTEXT_LINES = 3;
 
 // A record-count bound alone would still retain hundreds of full source files
 // and patches. Keep only a small working set per resolution request.
@@ -46,12 +47,7 @@ interface PathChange {
 export async function gitRepositoryKey(cwd: string): Promise<string> {
   const workingDirectory = await realpath(cwd);
   const result = await runGit(workingDirectory, ["rev-parse", "--git-common-dir"], MAX_SMALL_OUTPUT);
-  if (!ok(result)) throw gitFailure("Could not identify the Git repository", result);
-  const value = decodeUtf8(result.bytes).trim();
-  if (!value || value.includes("\n") || value.includes("\0")) {
-    throw new Error("Could not identify the Git repository");
-  }
-  return await realpath(resolve(workingDirectory, value));
+  return await realpath(resolve(workingDirectory, repositoryPathRecord(result)));
 }
 
 /** Resolve a symbolic ref once. WORKTREE is the only ephemeral ref. */
@@ -209,11 +205,17 @@ export async function createGitResolver(
     let currentPath = originalPath;
     const changes = await getChanges(target.commit);
     if (!changes) return { ...base, status: "unplaced", reason: "Could not resolve Git path history" };
-    const relevant = changes.find((change) => change.path === originalPath);
+    const relevant = changes.find((change) => change.path === originalPath && change.kind !== "C");
     if (relevant?.kind === "D") {
       return { ...base, status: "unplaced", reason: "The annotated file was deleted" };
     }
-    if (relevant?.newPath) {
+    if (relevant?.kind === "R" && relevant.newPath) {
+      // Git pairs up renames heuristically, even when several new paths are
+      // plausible. Treat every other introduced path as a possible destination
+      // (including paths paired with another source); do not scan them for copies.
+      if (changes.some((change) => change !== relevant && (change.kind === "A" || change.newPath !== undefined))) {
+        return { ...base, status: "unplaced", reason: "Ambiguous annotation rename destination" };
+      }
       const destination = validatePathForResolution(relevant.newPath);
       if (!destination) {
         return { ...base, status: "unplaced", reason: "The renamed annotation path is unsupported" };
@@ -241,15 +243,25 @@ export async function createGitResolver(
     // A changed snapshot must identify the original occurrence as well as a
     // current occurrence. In particular, a diff is not allowed to relocate an
     // annotation from a deleted copy to an indistinguishable surviving copy.
-    const originalOccurrences = findCandidates(original.lines, target);
-    const originalCandidate = uniqueOccurrence(original.lines, target);
-    if (originalCandidate !== target.startLine - 1) {
+    const intern = lineInterner(target.whitespace);
+    const originalLines = original.lines.map(intern);
+    const start = target.startLine - 1;
+    const end = target.endLine;
+    const wanted = originalLines.slice(start, end);
+    const prefix = kmpPrefix(wanted);
+    // Schema 1 joins context with LF: "" can mean either no lines or one
+    // blank line. The verified blob and coordinates distinguish those cases.
+    const before = originalLines.slice(Math.max(0, start - CONTEXT_LINES), start);
+    const after = originalLines.slice(end, end + CONTEXT_LINES);
+    const originalMatches = findOccurrences(originalLines, wanted, prefix, before, after);
+    if (originalMatches.unique !== start) {
       return { ...base, status: "unplaced", path: currentPath, reason: "Ambiguous repeated annotation context" };
     }
-    const candidates = findCandidates(current.lines, target);
+    const currentLines = current.lines.map(intern);
+    const currentMatches = findOccurrences(currentLines, wanted, prefix, before, after);
     const patch = await getPatch(target.commit, originalPath, currentPath);
     const projection = patch === undefined ? undefined : projectRange(patch, target.startLine, target.endLine);
-    if (candidates.length === 0) {
+    if (currentMatches.count === 0) {
       const deleted = patch !== undefined && rangeDeleted(patch, target.startLine, target.endLine);
       return {
         ...base,
@@ -261,25 +273,22 @@ export async function createGitResolver(
     if (patch === undefined || projection === undefined) {
       return { ...base, status: "unplaced", path: currentPath, reason: "Could not project the original annotation range" };
     }
-    const projectedCandidate = candidates.includes(projection.start - 1) ? projection.start - 1 : undefined;
-    if (originalOccurrences.length > 1) {
-      const contextual = candidates.filter((index) => matchesFullContext(current.lines, index, target));
-      if (contextual.length !== 1) {
-        return { ...base, status: "unplaced", path: currentPath, reason: "Ambiguous repeated annotation context" };
-      }
+    if (originalMatches.count > 1 && currentMatches.contextual !== 1) {
+      return { ...base, status: "unplaced", path: currentPath, reason: "Ambiguous repeated annotation context" };
     }
+    const projectedStart = projection.start - 1;
     if (projection.overlap &&
-        (projectedCandidate === undefined || target.whitespace !== "trim-line-end" ||
+        (target.whitespace !== "trim-line-end" || !wanted.every((id, offset) => id === currentLines[projectedStart + offset]) ||
          !overlapHasStableLineCount(patch, target.startLine, target.endLine))) {
       return { ...base, status: "unplaced", path: currentPath, reason: "The original annotation range changed" };
     }
-
-    const candidate = uniqueOccurrence(current.lines, target);
-    if (candidate === undefined || candidate !== projectedCandidate) {
+    const candidate = currentMatches.unique;
+    if (candidate === undefined || candidate !== projectedStart) {
       return { ...base, status: "unplaced", path: currentPath, reason: "Ambiguous repeated annotation context" };
     }
+
     const startLine = candidate + 1;
-    const endLine = candidate + lineCount(target.quote.exact);
+    const endLine = candidate + wanted.length;
     const status = currentPath === originalPath && startLine === target.startLine && endLine === target.endLine
       ? "unchanged"
       : "moved";
@@ -333,20 +342,33 @@ function selectQuote(lines: string[], start: number, end: number): string {
 }
 
 function contextBefore(lines: string[], start: number): string {
-  return lines.slice(Math.max(0, start - 1 - 3), start - 1).join("\n");
+  return lines.slice(Math.max(0, start - 1 - CONTEXT_LINES), start - 1).join("\n");
 }
 
 function contextAfter(lines: string[], end: number): string {
-  return lines.slice(end, end + 3).join("\n");
+  return lines.slice(end, end + CONTEXT_LINES).join("\n");
 }
 
-function lineCount(quote: string): number {
-  return quote.length === 0 ? 1 : quote.split("\n").length;
+function trimLineEnd(line: string): string {
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+  return end === line.length ? line : line.slice(0, end);
+}
+
+function lineInterner(whitespace: GitAnnotationTarget["whitespace"]): (line: string) => number {
+  const ids = new Map<string, number>();
+  return (line) => {
+    const normalized = whitespace === "exact" ? line : trimLineEnd(line);
+    const known = ids.get(normalized);
+    if (known !== undefined) return known;
+    const id = ids.size;
+    ids.set(normalized, id);
+    return id;
+  };
 }
 
 function normalize(text: string, whitespace: GitAnnotationTarget["whitespace"]): string {
-  if (whitespace === "exact") return text;
-  return text.split("\n").map((line) => line.replace(/[ \t]+$/u, "")).join("\n");
+  return whitespace === "exact" ? text : text.split("\n").map(trimLineEnd).join("\n");
 }
 
 function fingerprint(text: string, whitespace: GitAnnotationTarget["whitespace"]): string {
@@ -359,24 +381,36 @@ function targetRangeMatches(target: GitAnnotationTarget, lines: string[]): boole
   return quote === target.quote.exact && fingerprint(quote, target.whitespace) === target.fingerprint;
 }
 
-function findCandidates(lines: string[], target: GitAnnotationTarget): number[] {
-  const wanted = target.quote.exact.split("\n").map((line) => normalize(line, target.whitespace));
-  const actual = lines.map((line) => normalize(line, target.whitespace));
-  const prefix = kmpPrefix(wanted);
-  const result: number[] = [];
+function findOccurrences(
+  lines: number[], wanted: number[], prefix: number[], before: number[], after: number[],
+): { count: number; contextual: number; unique: number | undefined } {
+  let count = 0;
+  let contextual = 0;
+  let last = 0;
+  let lastContextual = 0;
   let matched = 0;
-  for (let index = 0; index < actual.length; index += 1) {
-    while (matched > 0 && actual[index] !== wanted[matched]) matched = prefix[matched - 1]!;
-    if (actual[index] === wanted[matched]) matched += 1;
+  for (let index = 0; index < lines.length; index += 1) {
+    while (matched > 0 && lines[index] !== wanted[matched]) matched = prefix[matched - 1]!;
+    if (lines[index] === wanted[matched]) matched += 1;
     if (matched === wanted.length) {
-      result.push(index - wanted.length + 1);
+      const start = index - wanted.length + 1;
+      const end = index + 1;
+      count++;
+      last = start;
+      if (before.length + after.length > 0 && start >= before.length && end + after.length <= lines.length &&
+          before.every((id, offset) => id === lines[start - before.length + offset]) &&
+          after.every((id, offset) => id === lines[end + offset])) {
+        contextual++;
+        lastContextual = start;
+        if (contextual === 2) break; // Two supported occurrences rule out uniqueness.
+      }
       matched = prefix[matched - 1]!;
     }
   }
-  return result;
+  return { count, contextual, unique: count === 1 ? last : contextual === 1 ? lastContextual : undefined };
 }
 
-function kmpPrefix(pattern: string[]): number[] {
+function kmpPrefix(pattern: number[]): number[] {
   const prefix = new Array<number>(pattern.length).fill(0);
   for (let index = 1, matched = 0; index < pattern.length; index += 1) {
     while (matched > 0 && pattern[index] !== pattern[matched]) matched = prefix[matched - 1]!;
@@ -384,23 +418,6 @@ function kmpPrefix(pattern: string[]): number[] {
     prefix[index] = matched;
   }
   return prefix;
-}
-
-function matchesFullContext(lines: string[], index: number, target: GitAnnotationTarget): boolean {
-  const prefix = target.quote.prefix ? target.quote.prefix.split("\n") : [];
-  const suffix = target.quote.suffix ? target.quote.suffix.split("\n") : [];
-  if (prefix.length + suffix.length === 0) return false;
-  const end = index + lineCount(target.quote.exact);
-  return index >= prefix.length && end + suffix.length <= lines.length &&
-    prefix.every((line, offset) => normalize(line, target.whitespace) === normalize(lines[index - prefix.length + offset]!, target.whitespace)) &&
-    suffix.every((line, offset) => normalize(line, target.whitespace) === normalize(lines[end + offset]!, target.whitespace));
-}
-
-function uniqueOccurrence(lines: string[], target: GitAnnotationTarget): number | undefined {
-  const candidates = findCandidates(lines, target);
-  if (candidates.length === 1) return candidates[0];
-  const contextual = candidates.filter((index) => matchesFullContext(lines, index, target));
-  return contextual.length === 1 ? contextual[0] : undefined;
 }
 
 function isRegularMode(mode: string): boolean {
@@ -414,10 +431,17 @@ function isObjectId(value: string): boolean {
 async function repositoryRoot(cwd: string): Promise<string> {
   const workingDirectory = await realpath(cwd);
   const result = await runGit(workingDirectory, ["rev-parse", "--show-toplevel"], MAX_SMALL_OUTPUT);
-  if (!ok(result)) throw gitFailure("Could not identify the Git repository", result);
-  const value = decodeUtf8(result.bytes).trim();
-  if (!value || value.includes("\n")) throw new Error("Could not identify the Git repository");
-  return await realpath(value);
+  return await realpath(repositoryPathRecord(result));
+}
+
+function repositoryPathRecord(result: GitResult): string {
+  if (!ok(result) || result.truncated) throw gitFailure("Could not identify the Git repository", result);
+  const record = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes);
+  // Git terminates these path records with one LF. Spaces (including trailing
+  // spaces) belong to the pathname, not the framing or namespace derivation.
+  const value = record.endsWith("\n") ? record.slice(0, -1) : "";
+  if (!value || value.includes("\n") || value.includes("\0")) throw new Error("Could not identify the Git repository");
+  return value;
 }
 
 async function treeEntry(root: string, revision: string, path: string): Promise<TreeEntry | undefined> {

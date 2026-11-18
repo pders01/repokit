@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { setTimeout as delay } from "node:timers/promises";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { withGitBudget } from "@jpahd/repository-core/git";
 import { AnnotationService } from "@jpahd/source-annotations";
 import { commitFile, fixture } from "./helpers.mjs";
 
@@ -17,38 +19,116 @@ test("readers retry an active first-save initialization without accepting a part
   let continueSave;
   const gate = new Promise((resolve) => { continueSave = resolve; });
   let paused = false;
-  // As in the original regression, interpose only to hold the first empty
-  // namespace publication. The real compiled save still performs every write.
+  // Hold the first publication; the real compiled save performs the write.
   const originalSave = service.save.bind(service);
-  service.save = async (context, document) => {
+  service.save = async (...args) => {
     if (!paused) {
       paused = true;
       saveStarted();
       await gate;
     }
-    return originalSave(context, document);
+    return originalSave(...args);
   };
 
+  const reader = new AnnotationService(base);
+  const sawLock = Promise.withResolvers();
+  const checkLock = reader.initializationLockActive.bind(reader);
+  reader.initializationLockActive = async (...args) => {
+    const active = await checkLock(...args);
+    sawLock.resolve(active);
+    return active;
+  };
   const writing = service.create(root, { ...input, body: "first" }, author);
   let reading;
   try {
     // Surface a failed create instead of waiting indefinitely for its save.
     await Promise.race([started, writing.then(() => assert.fail("first save was not paused"))]);
-    reading = new AnnotationService(base).export(root);
-    // Observe early rejection without letting it become an unhandled rejection;
-    // Promise.all below still requires the original reader promise to succeed.
-    reading.catch(() => {});
-    await delay(25);
+    reading = reader.export(root);
+    assert.equal(await Promise.race([sawLock.promise, reading.then(() => assert.fail("reader bypassed first write"))]), true);
   } finally {
     continueSave();
   }
   const [created, snapshot] = await Promise.all([writing, reading]);
-  // An atomically published empty namespace is a valid pre-create snapshot;
-  // the racing reader need not see the subsequent record write yet.
   assert.equal(snapshot.repository.id, created.repositoryId);
-  assert.ok(snapshot.annotations.length <= 1);
-  if (snapshot.annotations.length) assert.deepEqual(snapshot.annotations[0], created);
+  assert.deepEqual(snapshot.annotations, [created]);
   assert.deepEqual((await new AnnotationService(base).export(root)).annotations, [created]);
+});
+
+test("readers reload after a first writer publishes and releases its lock during handoff", async (t) => {
+  const { root, base } = await fixture(t);
+  await commitFile(root, "src.ts", "const value = 1;\n");
+  const writer = new AnnotationService(base);
+  const reader = new AnnotationService(base);
+  const { promise: start, resolve: begin } = Promise.withResolvers();
+  const writing = start.then(() => writer.create(root, { ...input, body: "first" }, author));
+  const load = reader.load.bind(reader);
+  let first = true;
+  reader.load = async (...args) => {
+    const loaded = await load(...args);
+    if (first) {
+      first = false;
+      assert.equal(loaded, undefined);
+      begin();
+      await writing; // The first lookup missed; the writer is now already unlocked.
+    }
+    return loaded;
+  };
+  const snapshot = await reader.export(root);
+  const created = await writing;
+  assert.equal(snapshot.repository.id, created.repositoryId);
+  assert.deepEqual(snapshot.annotations, [created]);
+});
+
+test("create and import leave the Git budget before publication", async (t) => {
+  const { root, base, directory } = await fixture(t);
+  await commitFile(root, "src.ts", "const value = 1;\n");
+  const source = new AnnotationService(base);
+  const destination = new AnnotationService(join(directory, "incoming"));
+  let saves = 0;
+  for (const service of [source, destination]) {
+    const save = service.save.bind(service);
+    service.save = async (...args) => {
+      // A fresh budget would be refused if publication still inherited the
+      // preflight budget. No Git work is needed for this probe.
+      await withGitBudget(async () => {});
+      saves++;
+      return save(...args);
+    };
+  }
+  await source.create(root, { ...input, body: "budgeted" }, author);
+  assert.deepEqual(await destination.import(root, await source.export(root)), { imported: 1, skipped: 0 });
+  assert.equal(saves, 2);
+});
+
+test("a pre-publication failure leaves no note, and a later create publishes exactly one", async (t) => {
+  const { root, base } = await fixture(t);
+  await commitFile(root, "src.ts", "const value = 1;\n");
+  const service = new AnnotationService(base);
+  service.save = async () => { throw new Error("fixture save refused before publication"); };
+  await assert.rejects(service.create(root, { ...input, body: "note" }, author), /fixture save refused/);
+  const reader = new AnnotationService(base);
+  assert.deepEqual((await reader.export(root)).annotations, []);
+  const created = await reader.create(root, { ...input, body: "note" }, author);
+  assert.deepEqual((await reader.export(root)).annotations, [created]);
+});
+
+test("a lock cleanup failure after publication reports committed data, not a retryable mutation", async (t) => {
+  const { root, base } = await fixture(t);
+  await commitFile(root, "src.ts", "const value = 1;\n");
+  const service = new AnnotationService(base);
+  const save = service.save.bind(service);
+  service.save = async (context, ...args) => {
+    await save(context, ...args);
+    await writeFile(join(context.lockPath, "fixture"), "keep lock nonempty", { mode: 0o600 });
+  };
+  await assert.rejects(service.create(root, { ...input, body: "published" }, author), (error) => {
+    assert.match(error.message, /lock cleanup failed.*published.*do not retry the mutation/i);
+    assert.ok(["ENOTEMPTY", "EEXIST"].includes(error.cause?.code));
+    return true;
+  });
+  const snapshot = await new AnnotationService(base).export(root);
+  assert.deepEqual(snapshot.annotations.map((annotation) => annotation.body), ["published"]);
+  await assert.rejects(service.delete(root, snapshot.annotations[0].id, 1), /stale locks require manual recovery/);
 });
 
 test("keeps concurrent readers on complete snapshots", async (t) => {

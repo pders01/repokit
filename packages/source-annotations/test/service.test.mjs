@@ -72,6 +72,22 @@ test("compiled service reads existing schema-1 layout without migration and link
   assert.equal((await service.list(linked)).items[0].annotation.id, created.id);
 });
 
+test("repository and common-directory trailing spaces are part of their paths", async (t) => {
+  const { root, base, directory } = await fixture(t);
+  const spacedRoot = join(directory, "repo with space ");
+  const commonDirectory = join(directory, " common Git directory ");
+  await rename(root, spacedRoot);
+  git(spacedRoot, "init", "-q", "--separate-git-dir", commonDirectory);
+  assert.equal(await gitRepositoryKey(spacedRoot), commonDirectory);
+  const service = new AnnotationService(base);
+  const created = await service.create(spacedRoot, createInput, author);
+  const namespace = createHash("sha256").update(commonDirectory).digest("hex");
+  assert.deepEqual(await readdir(base), [namespace]);
+  const listed = await service.list(spacedRoot);
+  assert.equal(listed.repositoryId, created.repositoryId);
+  assert.equal(listed.items[0].placement.status, "unchanged");
+});
+
 test("compiled import verifies all anchors before storage, canonicalizes IDs, remaps identity and detects collisions", async (t) => {
   const { root, base, directory } = await fixture(t);
   const service = new AnnotationService(base);
@@ -93,7 +109,9 @@ test("compiled import verifies all anchors before storage, canonicalizes IDs, re
     note.repositoryId = note.repositoryId.toUpperCase();
     for (const key of ["commit", "blob", "fingerprint"]) note.target[key] = note.target[key].toUpperCase();
   }
-  assert.deepEqual(await destination.import(root, upper), { imported: 1, skipped: 0 });
+  const importing = destination.import(root, upper);
+  upper.annotations[0].body = "edited by the caller after admission";
+  assert.deepEqual(await importing, { imported: 1, skipped: 0 });
   assert.deepEqual(await destination.import(root, exported), { imported: 0, skipped: 1 });
   const imported = (await destination.export(root)).annotations[0];
   assert.notEqual(imported.repositoryId, created.repositoryId);
@@ -102,6 +120,51 @@ test("compiled import verifies all anchors before storage, canonicalizes IDs, re
   collision.annotations[0].body = "different";
   await assert.rejects(destination.import(root, collision), /id collision/);
   assert.equal((await destination.export(root)).annotations[0].body, created.body);
+});
+
+test("Node import bounds shape and compact JSON size before Git or storage", async (t) => {
+  const { root, base, directory } = await fixture(t);
+  const service = new AnnotationService(base);
+  const note = await service.create(root, createInput, author);
+  const exported = await service.export(root);
+  const incoming = join(directory, "incoming");
+  const destination = new AnnotationService(incoming);
+  const unusedCwd = join(directory, "no repository here");
+  await assert.rejects(destination.import(unusedCwd, { ...exported, annotations: new Array(1_001) }), /invalid annotation export records/i);
+  await assert.rejects(destination.import(unusedCwd, {
+    ...exported, annotations: [{ ...note, body: "x".repeat(64 * 1024 + 1) }],
+  }), /invalid annotation body/i);
+  const accessor = { ...note };
+  Object.defineProperty(accessor, "body", { get: () => assert.fail("accessor was read") });
+  await assert.rejects(destination.import(unusedCwd, { ...exported, annotations: [accessor] }), /invalid annotation field: body/i);
+  const body = "x\n".repeat(32 * 1024);
+  const annotations = Array.from({ length: 180 }, (_, index) => ({ ...note, id: fixtureId(index), body }));
+  await assert.rejects(destination.import(unusedCwd, { ...exported, annotations }), /annotation import limit exceeded/i);
+  await assert.rejects(stat(incoming), { code: "ENOENT" });
+});
+
+function fixtureId(index) {
+  return `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`;
+}
+
+test("portable and stored byte limits refuse overflow without changing the store", async (t) => {
+  const { root, base } = await fixture(t);
+  const service = new AnnotationService(base);
+  const note = await service.create(root, createInput, author);
+  const { file } = await storage(root, base);
+  const annotations = Array.from({ length: 256 }, (_, index) => ({ ...note, id: fixtureId(index), body: "" }));
+  const stored = { schemaVersion: 1, repositoryId: note.repositoryId, annotations };
+  const capacity = 16 * 1024 * 1024;
+  const available = capacity - Buffer.byteLength(JSON.stringify(stored));
+  const body = "x".repeat(Math.floor(available / annotations.length));
+  for (const annotation of annotations) annotation.body = body;
+  annotations[0].body += "x".repeat(available % annotations.length);
+  const json = JSON.stringify(stored);
+  assert.equal(Buffer.byteLength(json), capacity);
+  await writeFile(file, json);
+  await assert.rejects(service.export(root), /export limit exceeded/);
+  await assert.rejects(service.update(root, { id: annotations[0].id, expectedRevision: 1, state: "open" }), /storage file is too large/);
+  assert.equal(await readFile(file, "utf8"), json);
 });
 
 test("compiled list follows renames, filters projected paths, and retains immutable original targets", async (t) => {
@@ -189,8 +252,10 @@ test("compiled service bounds requests and mutations without initializing invali
   const gate = new Promise((resolve) => { release = resolve; });
   service.context = async (cwd) => { await gate; return context(cwd); };
   const operations = Array.from({ length: 8 }, () => service.export(root));
-  try { await assert.rejects(service.export(root), /service is busy/); }
-  finally { release(); }
+  try {
+    await assert.rejects(service.export(root), /service is busy/);
+    await assert.rejects(service.import(root, undefined), /service is busy/);
+  } finally { release(); }
   await Promise.all(operations);
   assert.deepEqual((await service.export(root)).annotations, []);
 });

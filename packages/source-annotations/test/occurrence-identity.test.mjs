@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { createGitResolver, createGitTarget } from "@jpahd/source-annotations";
 import { commitFile, fixture, git } from "./helpers.mjs";
@@ -49,6 +51,49 @@ test("does not relocate an edited or deleted occurrence to its duplicate", async
   await commitFile(root, "delete.txt", "before\nrepeat\nafter\n");
   resolver = await createGitResolver(root, "HEAD");
   assert.equal((await resolver(deleteTarget)).status, "unplaced");
+});
+
+test("uses a real blank context line at the edge of the original blob", async (t) => {
+  const { root } = await fixture(t);
+  const source = "\nrepeat\ns1\ns2\ns3\nnot blank\nrepeat\ns1\ns2\ns3\n";
+  await commitFile(root, "blank.txt", source);
+  const target = await createGitTarget(root, { ref: "HEAD", path: "blank.txt", startLine: 2, endLine: 2 });
+  assert.equal(target.quote.prefix, ""); // Schema 1 has no distinct encoding for one blank line.
+  await commitFile(root, "blank.txt", `intro\n${source}`);
+  const placement = await (await createGitResolver(root, "HEAD"))(target);
+  assert.equal(placement.status, "moved");
+  assert.equal(placement.startLine, 3);
+  assert.equal(placement.endLine, 3);
+});
+
+test("refuses ambiguous overlapping occurrences of a multiline anchor", async (t) => {
+  const { root } = await fixture(t);
+  const source = "row\n".repeat(6_000);
+  await commitFile(root, "rows.txt", source);
+  const target = await createGitTarget(root, {
+    ref: "HEAD", path: "rows.txt", startLine: 500, endLine: 2_500, whitespace: "trim-line-end",
+  });
+  await commitFile(root, "rows.txt", `${source}footer\n`);
+  assert.equal((await (await createGitResolver(root, "HEAD"))(target)).status, "unplaced");
+});
+
+test("does not use Git's rename pairing to choose between two new destinations", async (t) => {
+  const { root } = await fixture(t);
+  const source = "before\nanchor\nafter\n";
+  await commitFile(root, "old.txt", source);
+  const target = await createGitTarget(root, { ref: "HEAD", path: "old.txt", startLine: 2, endLine: 2 });
+  git(root, "mv", "old.txt", "renamed.txt");
+  await writeFile(join(root, "other.txt"), source);
+  git(root, "add", "other.txt");
+  const preview = await (await createGitResolver(root, "WORKTREE"))(target);
+  assert.equal(preview.status, "unplaced");
+  assert.match(preview.reason, /ambiguous.*destination/i);
+  assert.equal(preview.path, undefined);
+  git(root, "commit", "-qm", "rename and copy");
+  const placement = await (await createGitResolver(root, "HEAD"))(target);
+  assert.equal(placement.status, "unplaced");
+  assert.match(placement.reason, /ambiguous.*destination/i);
+  assert.equal(placement.path, undefined);
 });
 
 test("rejects an unsupported rename destination path", async (t) => {

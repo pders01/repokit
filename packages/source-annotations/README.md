@@ -1,7 +1,7 @@
 # @jpahd/source-annotations
 
 Private/unpublished ESM for annotation storage, Git anchoring and a JSON CLI.
-Requires Node 22+ and Git. Its only runtime package dependency is
+Requires Node 22+ and Git 2.45+. Its only runtime package dependency is
 `@jpahd/repository-core`, through its `/git` entry. [MIT](LICENSE).
 
 ## Build and checks
@@ -39,8 +39,9 @@ await service.update("/repo", {
 The root also exports `gitRepositoryKey`, `resolveAnnotationRef`,
 `createGitTarget` and `createGitResolver`. Resolve within an explicitly requested
 repository; original targets must be immutable Git commits. `WORKTREE` is only a
-listing projection. Placement never mutates an original target, and ambiguity
-remains unplaced rather than silently choosing a match.
+listing projection and requires trusted local Git configuration and attributes.
+Placement never mutates an original target, and ambiguity remains unplaced rather
+than silently choosing a match.
 
 ## Neutral contracts (`./contracts`)
 
@@ -81,7 +82,8 @@ portable repository UUID.
 Use a disposable private base for development, outside checkouts and `.git`
 ancestry. Store directories must be `0700` and files `0600`. An exclusive writer
 lock and atomic rename protect publication; unsafe or corrupt storage fails closed.
-Update/delete require the current revision. Import verifies anchors and rejects
+If a mutation reports that changes were published despite a later failure, re-read
+storage instead of retrying the mutation. Update/delete require the current revision. Import verifies anchors and rejects
 conflicting IDs; export/import are explicit, not synchronization. Keep exports
 private and back up with writers stopped. See the
 [annotation guide](../../docs/annotations.md) for CLI inputs, resource limits
