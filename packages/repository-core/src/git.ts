@@ -7,8 +7,9 @@ const GIT_DEADLINE_MS = 10_000;
 const MAX_METADATA_BYTES = 8 * 1024 * 1024;
 const budgets = new AsyncLocalStorage<{ deadline: number; remaining: number; exceeded: boolean }>();
 
-/** Bound aggregate Git work, including loops that reuse cached objects. */
+/** Bound aggregate Git work, including loops that reuse cached objects. Budgets cannot be nested. */
 export async function withGitBudget<T>(operation: () => Promise<T>, limits = { timeoutMs: 20_000, commands: 4096 }): Promise<T> {
+  if (budgets.getStore()) throw new Error("Git work budgets cannot be nested");
   if (!Number.isFinite(limits.timeoutMs) || limits.timeoutMs < 0 || !Number.isSafeInteger(limits.commands) || limits.commands < 0) {
     throw new RangeError("Invalid Git work budget");
   }
@@ -45,7 +46,8 @@ export interface GitResult {
 /**
  * Execute native Git with bounded output, a deadline and isolated Git environment.
  * Callers must choose read-only commands; this low-level helper is not a command
- * allowlist or a security sandbox. Replacement objects and lazy fetch are off.
+ * allowlist or a security sandbox. Requires trusted repository-local config.
+ * Replacement objects, lazy fetch and fsmonitor are off.
  */
 export async function runGit(cwd: string, args: string[], maximumStdoutBytes?: number): Promise<GitResult> {
   const maximumBytes = maximumStdoutBytes ?? MAX_METADATA_BYTES;
@@ -57,7 +59,11 @@ export async function runGit(cwd: string, args: string[], maximumStdoutBytes?: n
     throw new Error("Annotation Git work budget exceeded");
   }
   const deadlineMs = Math.min(GIT_DEADLINE_MS, budget ? Math.max(1, budget.deadline - performance.now()) : GIT_DEADLINE_MS);
-  const child = spawn("git", ["--no-replace-objects", "-c", "core.quotepath=false", "--no-pager", ...args], {
+  // Older Git refuses the top-level flag rather than relying on an env var it may ignore.
+  const child = spawn("git", [
+    "--no-replace-objects", "--no-lazy-fetch", "-c", "core.quotepath=false",
+    "-c", "core.fsmonitor=false", "--no-pager", ...args,
+  ], {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
     env: isolatedGitEnvironment(),

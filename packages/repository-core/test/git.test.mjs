@@ -12,7 +12,10 @@ const posix = { skip: process.platform === 'win32' };
 test('bounded stdout/stderr, argument controls and isolated Git environment', posix, async (t) => {
   const root = await fakeGit(t, `
     import assert from 'node:assert/strict';
-    assert.deepEqual(process.argv.slice(2), ['--no-replace-objects', '-c', 'core.quotepath=false', '--no-pager', '--fixture']);
+    assert.deepEqual(process.argv.slice(2), [
+      '--no-replace-objects', '--no-lazy-fetch', '-c', 'core.quotepath=false',
+      '-c', 'core.fsmonitor=false', '--no-pager', '--fixture',
+    ]);
     assert.equal(process.env.GIT_DIR, undefined);
     assert.equal(process.env.GIT_CONFIG_COUNT, undefined);
     for (const key of ['GIT_NO_LAZY_FETCH', 'GIT_NO_REPLACE_OBJECTS', 'GIT_CONFIG_NOSYSTEM']) assert.equal(process.env[key], '1');
@@ -76,6 +79,13 @@ test('aggregate commands, cached deadlines and concurrent budgets remain indepen
   await Promise.all([0, 1].map(() => withGitBudget(async () => {
     assert.equal((await runGit(root, ['--version'], 256)).exitCode, 0);
   }, { timeoutMs: 2000, commands: 1 })));
+});
+
+test('nested budgets refuse before starting the inner operation', async () => {
+  await withGitBudget(async () => {
+    await assert.rejects(withGitBudget(async () => assert.fail('inner operation ran')), /budgets cannot be nested/);
+    assertGitBudget();
+  }, { timeoutMs: 2000, commands: 0 });
 });
 
 test('metadata consumers refuse malformed UTF-8 instead of publishing replacement names', posix, async (t) => {

@@ -7,7 +7,8 @@ import {
   getRepositoryInfo, listKnowledgeDocuments, listRepositoryCommits,
   listRepositoryRefs, listRepositoryTree, searchRepositoryFiles,
 } from '@jpahd/repository-core';
-import { commit, git, repository } from './fixtures.mjs';
+import { withGitBudget } from '@jpahd/repository-core/git';
+import { commit, fakeGit, git, repository } from './fixtures.mjs';
 
 async function fixture(t) {
   const root = await repository(t);
@@ -39,6 +40,22 @@ test('compiled exports read repository info, refs, exact tree/file identity and 
   assert.deepEqual(found, { ref: base, paths: ['src/app.ts'], truncated: false, incomplete: false });
 });
 
+test('ref inventory peels annotated commit tags and omits non-commit tags', async (t) => {
+  const { root, base } = await fixture(t);
+  git(root, 'tag', '-a', '-m', 'release note', 'annotated', base);
+  const tree = git(root, 'rev-parse', `${base}^{tree}`);
+  git(root, 'tag', 'tree', tree);
+  git(root, 'tag', '-a', '-m', 'tree note', 'annotated-tree', tree);
+  git(root, 'tag', '-a', '-m', 'nested note', 'nested', 'annotated');
+
+  const refs = await withGitBudget(() => listRepositoryRefs(root), { timeoutMs: 10_000, commands: 1 });
+  assert.deepEqual(refs.find((ref) => ref.name === 'annotated'), {
+    name: 'annotated', kind: 'tag', commit: base, committedAt: 0, subject: 'release note',
+  });
+  assert.equal(refs.find((ref) => ref.name === 'nested')?.commit, base);
+  assert(!refs.some((ref) => ref.name === 'tree' || ref.name === 'annotated-tree'));
+});
+
 test('immutable blame and Markdown discovery ignore edits, index renames and deleted worktree files', async (t) => {
   const { root, head } = await fixture(t);
   await writeFile(join(root, 'src', 'app.ts'), 'mutable worktree\n');
@@ -48,7 +65,7 @@ test('immutable blame and Markdown discovery ignore edits, index renames and del
   const blame = await getRepositoryBlame(root, 'src/app.ts');
   assert.equal(blame[0].text, 'export const value = 2;');
   assert.equal(blame[0].commit, head);
-  const documents = await listKnowledgeDocuments(root);
+  const documents = await withGitBudget(() => listKnowledgeDocuments(root), { timeoutMs: 10_000, commands: 4 });
   assert.deepEqual(documents.map((document) => document.path), ['README.md', 'docs/guide.mdx']);
   assert.equal(documents[0].title, 'Repository fixture');
   assert.equal(documents[0].preview, 'Immutable notes.');
@@ -59,6 +76,35 @@ test('immutable blame and Markdown discovery ignore edits, index renames and del
     assert.equal(document.objectId, git(root, 'rev-parse', `${head}:${document.path}`));
   }
   assert.equal(await readFile(join(root, 'src', 'app.ts'), 'utf8'), 'mutable worktree\n');
+});
+
+test('Markdown discovery retains the file preview boundary and binary refusal', async (t) => {
+  const root = await repository(t);
+  const heading = '# Bounded title\n\n';
+  await writeFile(join(root, 'bounded.md'), heading + 'x'.repeat(512 * 1024 - Buffer.byteLength(heading) - 1) + '🙂\0');
+  await writeFile(join(root, 'binary.md'), '# Not text\n\0');
+  const ref = await commit(root, 'Markdown preview fixtures');
+  assert.deepEqual(await listKnowledgeDocuments(root), [{
+    path: 'bounded.md', title: 'Bounded title', preview: 'x'.repeat(240),
+    objectId: git(root, 'rev-parse', `${ref}:bounded.md`), authority: 'canonical', modified: false, ref,
+  }]);
+});
+
+test('Markdown discovery refuses if a listed blob is unavailable', { skip: process.platform === 'win32' }, async (t) => {
+  const root = await fakeGit(t, `
+    const [command, type, id] = process.argv.slice(process.argv.indexOf('--no-pager') + 1);
+    const available = 'b'.repeat(40);
+    const missing = 'c'.repeat(40);
+    if (command === 'rev-parse') process.stdout.write('a'.repeat(40) + '\\n');
+    else if (command === 'ls-tree') {
+      process.stdout.write('100644 blob ' + available + '\\tavailable.md\\0' + '100644 blob ' + missing + '\\tmissing.md\\0');
+    } else if (command === 'cat-file' && type === 'blob' && id === available) process.stdout.write('# Available\\n');
+    else if (command === 'cat-file' && type === 'blob' && id === missing) {
+      process.stderr.write('listed blob unavailable');
+      process.exitCode = 128;
+    } else throw new Error('unexpected Git invocation');
+  `);
+  await assert.rejects(listKnowledgeDocuments(root), /listed blob unavailable/);
 });
 
 test('history, root diff and comparison retain canonical content and resolved identities', async (t) => {
@@ -74,6 +120,7 @@ test('history, root diff and comparison retain canonical content and resolved id
   const diff = await getRepositoryDiff(root, { fromRef: 'v1', toRef: 'main', path: 'src/app.ts' });
   assert.equal(diff.truncated, false);
   assert.match(diff.rawDiff, /\+export const value = 2;/);
+  assert.deepEqual(await getRepositoryDiff(root, { toRef: 'main', path: 'src/app.ts' }), diff);
   assert.match((await getRepositoryDiff(root, { toRef: base })).rawDiff, /\+Immutable notes/);
   const compared = await compareRepositoryRefs(root, 'v1', 'main');
   assert.equal(compared.baseRef, base);
@@ -162,11 +209,12 @@ test('invalid paths and option-like refs refuse without mutable fallbacks', asyn
   await assert.rejects(searchRepositoryFiles(root, '\0'), /Invalid repository search query/);
 });
 
-test('shallow history and diffs refuse rather than inventing roots or exhaustion', async (t) => {
+test('shallow history, blame and diffs refuse rather than inventing roots, attribution or exhaustion', async (t) => {
   const { root, head } = await fixture(t);
   await writeFile(join(root, '.git', 'shallow'), `${head}\n`);
   await assert.rejects(listRepositoryCommits(root, {}), /history is shallow/);
   await assert.rejects(getRepositoryDiff(root, {}), /history is shallow/);
+  await assert.rejects(getRepositoryBlame(root, 'README.md'), /history is shallow/);
 });
 
 test('symlink blobs are not followed and are not Markdown discovery sources', { skip: process.platform === 'win32' }, async (t) => {

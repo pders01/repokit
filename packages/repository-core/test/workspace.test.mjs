@@ -193,9 +193,11 @@ describe('Git workspace fixtures', () => {
     const head = await commit(root, 'initial');
     git(root, 'checkout', '--detach', head);
     assert.equal((await getWorkspaceStatus(root)).branch, 'detached');
+    assert.deepEqual(await captureWorkspaceDiffs(root, 'file.txt'), []);
     // Removing metadata affects only this disposable fixture, not the checkout.
     await rm(join(root, '.git'), { recursive: true });
     assert.deepEqual(await getWorkspaceStatus(root), { isGit: false, branch: '', files: [] });
+    await assert.rejects(captureWorkspaceDiffs(root, 'file.txt'), /Workspace Git status is unavailable/);
   });
 });
 
@@ -215,6 +217,31 @@ describe('workspace file browsing', () => {
     assert.equal((await getWorkspaceFilePreview(root, '.pi-webui/synthetic.txt')).content, 'fixture only');
     await symlink(join(root, 'README.md'), join(root, 'readme-link'));
     assert.equal((await listWorkspaceDirectory(root, '.')).find(({ name }) => name === 'readme-link').type, 'symlink');
+  });
+
+  test('lists names with a leading BOM or literal replacement character without rewriting them', async (t) => {
+    const root = await repository(t);
+    const names = ['plain.txt', '\uFEFFplain.txt', '\uFFFD.txt'];
+    for (const [index, name] of names.entries()) await writeFile(join(root, name), 'x'.repeat(index + 1));
+    const entries = await listWorkspaceDirectory(root, '.');
+    assert.equal(entries.length, names.length);
+    for (const [index, name] of names.entries()) {
+      assert.deepEqual(entries.find((entry) => entry.name === name), { name, type: 'file', size: index + 1 });
+    }
+    await assert.rejects(getWorkspaceFilePreview(root, '\uD800.txt'), /Invalid workspace path/);
+  });
+
+  test('refuses directory entries with undecodable names', { skip: process.platform === 'win32' }, async (t) => {
+    const root = await repository(t);
+    await writeFile(join(root, '\uFFFD.txt'), 'valid distinct file');
+    try {
+      await writeFile(Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0xff]), Buffer.from('.txt')]), 'raw name');
+    } catch (error) {
+      if (error.code !== 'EILSEQ' && error.code !== 'EINVAL') throw error;
+      t.skip('filesystem rejects non-UTF-8 filenames');
+      return;
+    }
+    await assert.rejects(listWorkspaceDirectory(root, '.'), /Workspace directory entry name.*UTF-8 without loss/);
   });
 
   test('caps returned directory metadata at 500 entries', async (t) => {
@@ -359,6 +386,36 @@ describe('workspace file browsing', () => {
     await assert.rejects(listWorkspaceDirectory(base, 'outside.txt'), /not a directory/);
   });
 });
+
+test('capture refuses when the status command fails', { skip: process.platform === 'win32' }, async (t) => {
+  const root = await fakeGit(t, `
+    if (!process.argv.includes('status')) throw new Error('unexpected Git invocation');
+    process.stderr.write('status failed');
+    process.exitCode = 128;
+  `);
+  await assert.rejects(captureWorkspaceDiffs(root, 'file.txt'), /Workspace Git status is unavailable/);
+});
+
+for (const command of ['status', 'diff']) {
+  test(`refuses invalid UTF-8 in workspace ${command} path metadata, but not patch previews`, { skip: process.platform === 'win32' }, async (t) => {
+    const root = await fakeGit(t, `
+      const args = process.argv.slice(process.argv.indexOf('--literal-pathspecs') + 1);
+      const invalidCommand = ${JSON.stringify(command)};
+      if (args[0] === 'status') {
+        process.stdout.write(invalidCommand === 'status' ? Buffer.from([0x4d, 0x20, 0x20, 0xff, 0]) : 'M  \\uFFFD\\0');
+      } else if (args[0] === 'branch') process.stdout.write('main\\n');
+      else if (args[0] === 'rev-parse') process.stdout.write('a'.repeat(40) + '\\n');
+      else if (args[0] === 'diff') {
+        if (!args.includes('--numstat')) process.stdout.write(Buffer.from([0x2b, 0xff, 0x0a]));
+        else if (invalidCommand === 'diff' && args.includes('--cached')) {
+          process.stdout.write(Buffer.from([0x31, 9, 0x30, 9, 0xff, 0]));
+        }
+      } else throw new Error('unexpected Git invocation');
+    `);
+    await assert.rejects(getWorkspaceStatus(root), /Git metadata could not be decoded as UTF-8 without loss/);
+    assert.deepEqual(await getWorkspaceDiff(root, 'file.txt', 'staged'), { rawDiff: '+\uFFFD\n', truncated: false });
+  });
+}
 
 test('refuses truncated status metadata rather than publishing a partial file inventory', async (t) => {
   const root = await fakeGit(t, `process.stdout.write('x'.repeat(8 * 1024 * 1024 + 1));`);

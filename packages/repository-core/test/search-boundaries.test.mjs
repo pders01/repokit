@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { searchRepositoryFiles } from '@jpahd/repository-core';
+import { getRepositoryFile, searchRepositoryFiles } from '@jpahd/repository-core';
 import { commit, git, repository } from './fixtures.mjs';
 import { syntheticGit } from './preservation-fixtures.mjs';
 
@@ -29,6 +29,18 @@ test('ranks deterministically and caps match results at 100 without marking a co
   assert.deepEqual(await searchRepositoryFiles(root, 'match', head), {
     ref: head, paths: paths.slice(0, 100), truncated: true, incomplete: false,
   });
+});
+
+test('a leading filename BOM is preserved rather than aliasing a different blob', async (t) => {
+  const root = await repository(t);
+  const plain = syntheticGit(root, ['hash-object', '-w', '--stdin'], 'plain path content\n');
+  const bom = syntheticGit(root, ['hash-object', '-w', '--stdin'], 'BOM path content\n');
+  const tree = syntheticGit(root, ['mktree', '-z'], `100644 blob ${plain}\treadme.md\0` +
+    `100644 blob ${bom}\t\uFEFFreadme.md\0`);
+  const ref = git(root, 'commit-tree', tree, '-m', 'two distinct paths');
+  const result = await searchRepositoryFiles(root, '\uFEFFreadme.md', ref);
+  assert.deepEqual(result, { ref, paths: ['\uFEFFreadme.md'], truncated: false, incomplete: false });
+  assert.equal((await getRepositoryFile(root, result.paths[0], result.ref)).objectId, bom);
 });
 
 test('reports a bounded 2 MiB listing and never invents a path from a partial record', async (t) => {

@@ -1,4 +1,3 @@
-import type { Dirent } from "node:fs";
 import { lstat, open, opendir, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { runGit } from "./git.js";
@@ -80,6 +79,7 @@ export async function getWorkspaceStatus(cwd: string): Promise<WorkspaceStatus> 
 export async function captureWorkspaceDiffs(cwd: string, path: string): Promise<WorkspaceCapturedDiff[]> {
   const safePath = workspaceRelativePath(cwd, path, true);
   const status = await getWorkspaceStatus(cwd);
+  if (!status.isGit) throw new Error("Workspace Git status is unavailable");
   const matches = status.files.filter((file) => file.path === safePath);
   return await Promise.all(
     matches.map(async (file) => ({
@@ -127,19 +127,23 @@ export async function listWorkspaceDirectory(
   const directory = await confinedExistingPath(cwd, path);
   const directoryStat = await stat(directory);
   if (!directoryStat.isDirectory()) throw new Error("Workspace path is not a directory");
-  const visible: Dirent[] = [];
+  const visible: Omit<WorkspaceTreeEntry, "size">[] = [];
   let scanned = 0;
-  // The iterator closes its handle on exhaustion or refusal. Count filtered
-  // entries too, and observe one extra entry only to detect overflow.
-  for await (const entry of await opendir(directory, { bufferSize: 32 })) {
+  // Count filtered entries too. Request raw names so invalid bytes cannot turn
+  // into a different filename before sorting or lstat. Dir's types assume strings.
+  for await (const entry of await opendir(directory, { bufferSize: 32, encoding: "buffer" as BufferEncoding })) {
     if (++scanned > MAX_DIRECTORY_SCAN_ENTRIES) {
       throw new Error(`Workspace directory scan limit exceeded (${MAX_DIRECTORY_SCAN_ENTRIES} entries)`);
     }
-    if (!(entry.isDirectory() && EXCLUDED_DIRECTORIES.has(entry.name))) visible.push(entry);
+    const rawName: unknown = entry.name;
+    if (!Buffer.isBuffer(rawName)) throw new Error("Could not read raw workspace directory entry name");
+    const name = decodeMetadata(rawName, "Workspace directory entry name");
+    const type = entry.isDirectory() ? "directory" : entry.isSymbolicLink() ? "symlink" : "file";
+    if (!(type === "directory" && EXCLUDED_DIRECTORIES.has(name))) visible.push({ name, type });
   }
   const selected = visible.sort(
     (left, right) =>
-      Number(right.isDirectory()) - Number(left.isDirectory()) ||
+      Number(right.type === "directory") - Number(left.type === "directory") ||
       left.name.localeCompare(right.name) ||
       (left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
   ).slice(0, MAX_DIRECTORY_RESULTS);
@@ -151,11 +155,7 @@ export async function listWorkspaceDirectory(
     const batch = await Promise.allSettled(
       selected.slice(offset, offset + DIRECTORY_STAT_CONCURRENCY).map(async (entry): Promise<WorkspaceTreeEntry> => {
         const entryStat = await lstat(resolve(directory, entry.name));
-        return {
-          name: entry.name,
-          type: entry.isDirectory() ? "directory" : entry.isSymbolicLink() ? "symlink" : "file",
-          size: entryStat.size,
-        };
+        return { ...entry, size: entryStat.size };
       }),
     );
     for (const result of batch) {
@@ -271,7 +271,12 @@ async function confinedExistingPath(
   allowAbsolute = false,
 ): Promise<string> {
   const safePath = workspaceRelativePath(cwd, path || ".", allowAbsolute);
-  const [root, candidate] = await Promise.all([realpath(cwd), realpath(resolve(cwd, safePath))]);
+  const [rootBytes, candidateBytes] = await Promise.all([
+    realpath(cwd, { encoding: "buffer" }),
+    realpath(resolve(cwd, safePath), { encoding: "buffer" }),
+  ]);
+  const root = decodeMetadata(rootBytes, "Workspace root");
+  const candidate = decodeMetadata(candidateBytes, "Resolved workspace path");
   if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) {
     throw new Error("Path is outside the workspace");
   }
@@ -279,7 +284,7 @@ async function confinedExistingPath(
 }
 
 function workspaceRelativePath(cwd: string, path: string, allowAbsolute = false): string {
-  if (!path || path.includes("\0") || (isAbsolute(path) && !allowAbsolute)) {
+  if (!path || path.includes("\0") || /[\uD800-\uDFFF]/u.test(path) || (isAbsolute(path) && !allowAbsolute)) {
     throw new Error("Invalid workspace path");
   }
   const absolute = resolve(cwd, path);
@@ -305,6 +310,16 @@ async function git(
   const command = args[0] === "diff" ? ["diff", "--no-textconv", ...args.slice(1)] : args;
   const result = await runGit(cwd, ["--literal-pathspecs", ...command], maxStdoutBytes);
   if (result.timedOut) throw new Error("Git command timed out");
-  if (maxStdoutBytes === undefined && result.stdoutTruncated) throw new Error("Git metadata output limit exceeded");
+  if (maxStdoutBytes === undefined) {
+    if (result.stdoutTruncated) throw new Error("Git metadata output limit exceeded");
+    result.stdout = decodeMetadata(result.bytes, "Git metadata");
+  }
   return result;
+}
+
+const metadataDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function decodeMetadata(bytes: Uint8Array, source: string): string {
+  try { return metadataDecoder.decode(bytes); }
+  catch { throw new Error(`${source} could not be decoded as UTF-8 without loss`); }
 }

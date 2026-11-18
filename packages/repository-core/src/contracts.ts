@@ -15,6 +15,7 @@ export interface RepositoryInfo {
 export interface RepositoryRef {
   name: string;
   kind: "branch" | "tag";
+  /** Commit object ID, not an annotated tag object ID. */
   commit: string;
   committedAt: number;
   subject: string;

@@ -4,9 +4,9 @@
 
 | Capability | Direct package | git-chat RPC | Presentation |
 | --- | --- | --- | --- |
-| Source/history/diff reads | repository-core; Node 22+ and Git | RepoService | Host client or adapter |
+| Source/history/diff reads | repository-core; Node 22+ and Git 2.45+ | RepoService | Host client or adapter |
 | Commits contracts/state | commits-core; standard ESM | Provider maps supported RepoService reads | Chatworks optional Commits reader |
-| Private notes and placement | source-annotations; Node 22+ and Git | Not implemented | Chatworks injected-client panel or host UI |
+| Private notes and placement | source-annotations; Node 22+ and Git 2.45+ | Not implemented | Chatworks injected-client panel or host UI |
 | Context selection | context-records; standard ESM | Knowledge/cards use a different model | Host-supplied source records |
 | Wire descriptors | git-chat-protocol; Protobuf | Go schema is authoritative | No UI dependency |
 

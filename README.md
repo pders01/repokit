@@ -8,8 +8,8 @@ private/unpublished, and have experimental APIs.
 
 | Package | Responsibility | Runtime |
 | --- | --- | --- |
-| [@jpahd/repository-core](packages/repository-core/README.md) | Native Git inspection, immutable source reads and mutable workspace previews | Node 22+, Git |
-| [@jpahd/source-annotations](packages/source-annotations/README.md) | Private notes, Git anchoring, storage, import/export and JSON CLI | Node 22+, Git |
+| [@jpahd/repository-core](packages/repository-core/README.md) | Native Git inspection, immutable source reads and mutable workspace previews | Node 22+, Git 2.45+ |
+| [@jpahd/source-annotations](packages/source-annotations/README.md) | Private notes, Git anchoring, storage, import/export and JSON CLI | Node 22+, Git 2.45+ |
 | [@jpahd/context-records](packages/context-records/README.md) | Provenance, chronology, grouping and bounded prompt selection | Standard ESM |
 | [@jpahd/commits-core](packages/commits-core/README.md) | Commit-reading contracts and presentation-independent reader state | Standard ESM |
 | [@jpahd/commits-adapters](packages/commits-adapters/README.md) | Read-only git-chat Commits provider and transport helpers | Standard ESM; Connect/Protobuf peers |
@@ -17,10 +17,13 @@ private/unpublished, and have experimental APIs.
 
 Native Node APIs and git-chat RPC expose different [capabilities](docs/compatibility.md).
 Chatworks supplies browser UI; hosts supply repository selection and authority.
+Native Git operations require trusted repository-local Git configuration; they
+are not a sandbox and do not isolate configured filters.
 
 ## Build and verify
 
-Requirements: Node.js 22+, npm and native Git.
+Requirements: Node.js 22+, npm and native Git 2.45+. Native reads pass
+`--no-lazy-fetch` so older Git refuses instead of attempting a lazy fetch.
 
 ```sh
 npm ci --ignore-scripts

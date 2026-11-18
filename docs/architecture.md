@@ -40,4 +40,5 @@ never rewrites its original anchor; ambiguous matches remain unplaced. Missing,
 stale, refused and incomplete results are distinct from successful empty results.
 
 Mutable workspace reads have no snapshot guarantee. Do not present editor buffers
-or live files as committed Git content. Resource bounds are not an OS sandbox.
+or live files as committed Git content. Direct native Git reads require trusted
+local Git configuration. Resource bounds are not an OS sandbox.

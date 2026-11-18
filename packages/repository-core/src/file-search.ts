@@ -64,7 +64,7 @@ interface ParsedListing {
 }
 
 function parseListing(bytes: Uint8Array): ParsedListing {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const paths: string[] = [];
   let start = 0;
   let scannedEntries = 0;

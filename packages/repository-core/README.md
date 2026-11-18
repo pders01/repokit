@@ -1,7 +1,8 @@
 # @jpahd/repository-core
 
 Private/unpublished ESM for read-only native-Git repository features. Requires
-Node **22+** and native `git` on PATH. No runtime npm dependencies. [MIT](LICENSE).
+Node **22+** and native **Git 2.45+** on PATH. No runtime npm dependencies.
+[MIT](LICENSE).
 
 ## Build and verify
 
@@ -56,6 +57,9 @@ identity and `modified: false`; index renames, deleted files, symlinks and local
 edits cannot change those sources. Discovery does not skip a failed object read
 and publish a success for the rest. Info/ref inventory inherently describes the
 repository at the time of each inventory read, not a transaction across calls.
+Ref inventory returns commit IDs for branches and lightweight or annotated
+commit tags. It omits tree/blob tags. An annotated tag keeps its tag subject
+and a `committedAt` of `0` (the tag object has no committer date).
 
 `@jpahd/repository-core/workspace` supplies [live status, previews and diffs](docs/workspace.md),
 not a consistent snapshot. The host selects and authorizes the repository; the
@@ -70,9 +74,14 @@ package does not discover workspaces or grant authority.
   Deadline expiry kills/awaits the exact owned child and closes its pipes.
   `withGitBudget` defaults to **20 s / 4096 commands**, with latched exhaustion
   even when callers catch command errors. `assertGitBudget` covers cached work.
+  Nested `withGitBudget` calls reject before invoking the inner callback; use
+  one budget per operation. Independent concurrent operations can each have one.
 - Ambient `GIT_*` settings are scrubbed. Global/system Git configuration,
-  replacement objects, optional locks, lazy fetch and interactive prompts are
-  disabled. Repository-local configuration is not a security sandbox.
+  replacement objects, optional locks, fsmonitor and interactive prompts are
+  disabled. The top-level `--no-lazy-fetch` flag disables lazy fetch and makes
+  older Git refuse instead of falling back to fetching missing objects. Native
+  operations require trusted repository-local Git configuration; configured
+  filters are not isolated.
 - Text previews retain **512 KiB**; diffs **2 MiB**. Invalid complete UTF-8,
   malformed interiors and NUL content are not represented as decoded text.
   A truncated UTF-8 suffix is omitted without inventing replacement characters.
@@ -82,8 +91,10 @@ package does not discover workspaces or grant authority.
 - Search ranks regular files: **100 results**,
   **2 MiB listing**, **50,000 scanned entries**, distinct `truncated` and
   `incomplete` flags, and refusal/skipping of unsafe or unrepresentable paths.
-- History/diff reads refuse shallow repositories rather than asserting false
-  roots/exhaustion. Complete log metadata uses NUL framing and strict UTF-8;
+- Commit history, blame and `getRepositoryDiff` refuse shallow repositories
+  rather than asserting false roots, attribution or exhaustion. The default
+  diff uses the first parent, or the empty tree only for a verified root.
+  Complete log metadata uses NUL framing and strict UTF-8;
   oversized metadata refuses instead of publishing a partial parsed result.
 
 These are output/lifetime controls, not bounds on native Git's internal memory,

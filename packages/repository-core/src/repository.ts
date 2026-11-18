@@ -21,6 +21,7 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 2_000;
 const MAX_COMPARE_FILES = 2_000;
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export async function getRepositoryInfo(cwd: string): Promise<RepositoryInfo> {
   const [head, branch, remoteDefault] = await Promise.all([
@@ -54,7 +55,7 @@ export async function listRepositoryRefs(
   const result = await gitRequired(cwd, [
     "for-each-ref",
     "--sort=-committerdate",
-    "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(subject)",
+    "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)%00%(committerdate:unix)%00%(subject)",
     "refs/heads",
     "refs/tags",
   ]);
@@ -62,14 +63,13 @@ export async function listRepositoryRefs(
     .split("\n")
     .filter(Boolean)
     .flatMap((line): RepositoryRef[] => {
-      const [fullName = "", commit = "", timestamp = "0", subject = ""] =
-        line.split("\0");
+      const [fullName = "", type, objectId, peeledType, peeledId, timestamp, subject = ""] = line.split("\0");
+      const commit = type === "commit" ? objectId : type === "tag" && peeledType === "commit" ? peeledId : undefined;
+      if (commit === undefined) return []; // Tree and blob tags are not commit refs.
+      if (!OBJECT_ID.test(commit)) throw new Error("Invalid Git ref commit ID");
       const kind = fullName.startsWith("refs/heads/") ? "branch" : "tag";
       const prefix = kind === "branch" ? "refs/heads/" : "refs/tags/";
-      const name = fullName.slice(prefix.length);
-      return name && commit
-        ? [{ name, kind, commit, committedAt: Number(timestamp) || 0, subject }]
-        : [];
+      return [{ name: fullName.slice(prefix.length), kind, commit, committedAt: Number(timestamp) || 0, subject }];
     });
 }
 
@@ -128,8 +128,7 @@ export async function getRepositoryFile(
   const size = Number(sizeResult.stdout.trim()) || 0;
   const bytes = contentResult.bytes;
   const truncated = size > MAX_FILE_BYTES || bytes.byteLength > MAX_FILE_BYTES;
-  const visible = truncated ? bytes.subarray(0, MAX_FILE_BYTES) : bytes;
-  const content = decodeTextPreview(visible, truncated);
+  const content = decodeBlobPreview(bytes, truncated);
   const binary = content === undefined;
   return {
     path: safePath,
@@ -181,17 +180,18 @@ export async function getRepositoryDiff(
   if (options.fromRef) {
     fromRef = await resolveCommit(cwd, options.fromRef);
   } else {
-    const parent = await git(cwd, ["rev-parse", "--verify", `${toRef}^`]);
-    fromRef =
-      parent.exitCode === 0
-        ? parent.stdout.trim()
-        : (
-            await gitRequired(cwd, ["hash-object", "-t", "tree", "/dev/null"])
-          ).stdout.trim();
+    const parents = await gitRequired(cwd, ["rev-list", "--parents", "--max-count=1", toRef]);
+    const [commit, ...parentIds] = parents.stdout.slice(0, -1).split(" ");
+    if (!parents.stdout.endsWith("\n") || commit !== toRef ||
+        parentIds.some((id) => !OBJECT_ID.test(id) || id.length !== toRef.length)) {
+      throw new Error("Git commit parent metadata could not be verified");
+    }
+    fromRef = parentIds[0] ?? (await gitRequired(cwd, ["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
   }
-  const args = ["diff", "--no-ext-diff", "--no-textconv", "--binary", fromRef, toRef];
+  // Force revision interpretation even if a named parent object is missing.
+  const args = ["diff", "--no-ext-diff", "--no-textconv", "--binary", fromRef, toRef, "--"];
   const path = repositoryPath(options.path || "", true);
-  if (path) args.push("--", `:(literal)${path}`);
+  if (path) args.push(`:(literal)${path}`);
   const result = await gitRequired(cwd, args, MAX_DIFF_BYTES + 1);
   const truncated = result.bytes.byteLength > MAX_DIFF_BYTES;
   const bytes = truncated
@@ -247,6 +247,7 @@ export async function getRepositoryBlame(
   ref = "HEAD",
 ): Promise<RepositoryBlameLine[]> {
   const safePath = repositoryPath(path);
+  await assertFullHistory(cwd);
   const args = ["blame", "--no-textconv", "--line-porcelain", await resolveCommit(cwd, ref)];
   args.push("--", safePath);
   const result = await gitRequired(cwd, args);
@@ -260,19 +261,26 @@ export async function listKnowledgeDocuments(
 ): Promise<RepositoryMarkdownDocument[]> {
   const commit = await resolveCommit(cwd, ref);
   const tracked = await gitRequired(cwd, ["ls-tree", "-r", "-z", "--full-tree", commit]);
-  const paths = tracked.stdout.split("\0").filter((entry) =>
-    /^100(?:644|755) blob [0-9a-f]+\t/.test(entry),
-  ).map((entry) => entry.slice(entry.indexOf("\t") + 1))
-    .filter((path) => /\.(?:md|mdx)$/.test(path)).slice(0, 250);
+  const entries = tracked.stdout.split("\0").flatMap((entry) => {
+    const match = /^100(?:644|755) blob ([0-9a-f]+)\t(.*)$/s.exec(entry);
+    return match && /\.(?:md|mdx)$/.test(match[2]) ? [{ objectId: match[1], path: match[2] }] : [];
+  }).slice(0, 250);
   const documents: RepositoryMarkdownDocument[] = [];
-  for (const path of paths) {
-    const file = await getRepositoryFile(cwd, path, commit);
-    if (!file.binary) documents.push({
-      ...describeKnowledgeDocument(path, file.content, file.objectId, false),
+  for (const { path, objectId } of entries) {
+    repositoryPath(path);
+    if (!OBJECT_ID.test(objectId)) throw new Error("Invalid Git Markdown blob ID");
+    const { bytes } = await gitRequired(cwd, ["cat-file", "blob", objectId], MAX_FILE_BYTES + 1);
+    const content = decodeBlobPreview(bytes);
+    if (content !== undefined) documents.push({
+      ...describeKnowledgeDocument(path, content, objectId, false),
       ref: commit,
     });
   }
   return documents;
+}
+
+function decodeBlobPreview(bytes: Uint8Array, truncated = bytes.byteLength > MAX_FILE_BYTES): string | undefined {
+  return decodeTextPreview(bytes.subarray(0, MAX_FILE_BYTES), truncated);
 }
 
 /** Shared presentation metadata; authority and mutable reads remain host-owned. */
@@ -439,7 +447,7 @@ async function git(cwd: string, args: string[], maxBytes?: number) {
   const result = await runGit(cwd, args, maxBytes);
   if (maxBytes === undefined) {
     if (result.stdoutTruncated) throw new Error("Git metadata output limit exceeded");
-    try { result.stdout = new TextDecoder("utf-8", { fatal: true }).decode(result.bytes); }
+    try { result.stdout = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes); }
     catch { throw new Error("Git metadata could not be decoded as UTF-8 without loss"); }
   }
   return result;
