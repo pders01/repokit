@@ -17,6 +17,7 @@ import { runGit } from '@jpahd/repository-core/git';
 import { getWorkspaceStatus } from '@jpahd/repository-core/workspace';
 import { AnnotationService } from '@jpahd/source-annotations';
 import { documentContext, contextSourceKey, buildContextPromptDraft } from '@jpahd/context-records';
+import { buildContextPromptDraftFromRecords } from '@jpahd/context-records/prompt';
 import { fullCommit } from '@jpahd/commits-core/contracts';
 import { CommitsReaderState } from '@jpahd/commits-core/state';
 import * as common from '@jpahd/commits-adapters/common';
@@ -30,6 +31,7 @@ assert.equal(typeof runGit, 'function'); assert.equal(typeof AnnotationService, 
 assert.equal((await getWorkspaceStatus(process.cwd())).isGit, false);
 const record = documentContext({authority:'canonical',path:'README.md',objectId:'a'.repeat(40),title:'Packed',preview:'Real packed consumer'});
 assert.equal(buildContextPromptDraft([record],{selectedSourceKeys:[contextSourceKey(record.source)],maxTokens:4096}).citations.length,1);
+assert.equal(buildContextPromptDraftFromRecords([record], {maxTokens:4096}).citations[0].source.objectId, record.source.objectId);
 assert.equal(fullCommit('a'.repeat(40)),'a'.repeat(40));
 assert.equal(typeof CommitsReaderState,'function');
 for(const exports of [common,provider,transport]) assert(Object.keys(exports).length);

@@ -1,8 +1,10 @@
 import { assertContextPolicy } from "./context-policy.js";
+import { contextCitationKey } from "./context-source-identity.js";
 import {
   contextSourceKey,
   type ContextRecord,
   type ContextSource,
+  type ContextStatement,
 } from "./context-sources.js";
 
 export type ContextRecordDisposition = "current" | "superseded";
@@ -40,21 +42,21 @@ export interface ContextAggregation {
 export function aggregateContextRecords(
   records: readonly ContextRecord[],
 ): ContextAggregation {
-  const grouped = new Map<string, Array<{ record: ContextRecord; inputPosition: number }>>();
+  const grouped = new Map<string, Array<{ record: ContextRecord; inputPosition: number; contentKey: string }>>();
   records.forEach((record, inputPosition) => {
     assertContextPolicy(record);
     const key = contextSourceKey(record.source);
     const values = grouped.get(key) ?? [];
-    values.push({ record, inputPosition });
+    values.push({ record, inputPosition, contentKey: recordContentKey(record) });
     grouped.set(key, values);
   });
 
   const groups = [...grouped.entries()].map(([key, values]) => {
     values.sort(compareChronology);
     const newestDerivedPosition = findNewestDerivedPosition(values);
-    const newestEquivalentPositions = findNewestEquivalentPositions(values);
-    const chronology = values.map(({ record }, position): ContextChronologyEntry => {
-      const equivalentPosition = newestEquivalentPositions.get(recordContentKey(record));
+    const newestEquivalentPositions = new Map(values.map(({ contentKey }, position) => [contentKey, position] as const));
+    const chronology = values.map(({ record, contentKey }, position): ContextChronologyEntry => {
+      const equivalentPosition = newestEquivalentPositions.get(contentKey);
       if (equivalentPosition !== undefined && equivalentPosition !== position) {
         return {
           record,
@@ -124,34 +126,19 @@ function findNewestDerivedPosition(
   return undefined;
 }
 
-function findNewestEquivalentPositions(
-  values: readonly { record: ContextRecord }[],
-): ReadonlyMap<string, number> {
-  const positions = new Map<string, number>();
-  for (let position = values.length - 1; position >= 0; --position) {
-    const record = values[position]?.record;
-    if (!record) continue;
-    const key = recordContentKey(record);
-    if (!positions.has(key)) positions.set(key, position);
-  }
-  return positions;
-}
-
 function recordContentKey(record: ContextRecord): string {
   return JSON.stringify({
     category: record.category,
     provenance: record.provenance,
-    title: record.title.text,
-    statements: statementsKey(record),
+    source: contextCitationKey(record.source),
+    freshness: record.freshness,
+    title: statementKey(record.title),
+    statements: record.statements.map(statementKey),
   });
 }
 
-function statementsKey(record: ContextRecord): string {
-  return JSON.stringify(record.statements.map((statement) => ({
-    role: statement.role,
-    text: statement.text,
-    sources: statement.sources.map(contextSourceKey),
-  })));
+function statementKey(statement: ContextStatement) {
+  return [statement.role, statement.text, statement.sources.map(contextCitationKey)] as const;
 }
 
 function newestTimestamp(group: ContextSourceGroup): number {

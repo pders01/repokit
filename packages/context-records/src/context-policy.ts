@@ -35,7 +35,7 @@ const policies: Record<ContextProvenance, ContextPolicy> = {
 
 export function contextPolicy(record: ContextRecord): ContextPolicy {
   assertContextPolicy(record);
-  return policies[record.provenance];
+  return { ...policies[record.provenance] };
 }
 
 export function assertContextPolicy(record: ContextRecord): void {

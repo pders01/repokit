@@ -1,10 +1,10 @@
 import type {
+  ArtifactInput,
+  BranchInput,
   ChangeBucket,
-  DocumentInput as KnowledgeDocument,
-  BranchInput as ManagedWorktreeStatus,
-  CommitInput as RepositoryCommit,
-  ArtifactInput as ToolArtifact,
-  ChangeInput as WorkspaceFile,
+  ChangeInput,
+  CommitInput,
+  DocumentInput,
 } from "./inputs.js";
 
 export interface SessionContextSource {
@@ -118,7 +118,7 @@ export type ContextRecord =
   | ArtifactContextRecord;
 
 export function documentContext(
-  document: KnowledgeDocument,
+  document: DocumentInput,
   sessionId?: string,
 ): DocumentContextRecord {
   if (document.authority !== "canonical") {
@@ -145,7 +145,7 @@ export function documentContext(
 }
 
 export function changeContext(
-  file: WorkspaceFile,
+  file: ChangeInput,
   scope: { sessionId?: string; head?: string; updatedAt?: number } = {},
 ): ChangeContextRecord {
   const source: ChangeContextSource = {
@@ -174,7 +174,7 @@ export function changeContext(
 }
 
 export function branchContext(
-  status: ManagedWorktreeStatus,
+  status: BranchInput,
   updatedAt = 0,
 ): BranchContextRecord {
   const source: BranchContextSource = {
@@ -202,7 +202,7 @@ export function branchContext(
 }
 
 export function commitContext(
-  commit: RepositoryCommit,
+  commit: CommitInput,
   path?: string,
 ): CommitContextRecord {
   const source: CommitContextSource = {
@@ -227,7 +227,7 @@ export function commitContext(
 }
 
 export function artifactContext(
-  artifact: ToolArtifact,
+  artifact: ArtifactInput,
   sessionId: string,
 ): ArtifactContextRecord {
   const source: ArtifactContextSource = {
@@ -318,7 +318,7 @@ function contextSourceSearchText(source: ContextSource): string {
   }
 }
 
-function changeCounts(file: WorkspaceFile): string {
+function changeCounts(file: ChangeInput): string {
   const additions = file.additions ?? 0;
   const deletions = file.deletions ?? 0;
   return additions || deletions ? ` · +${additions} -${deletions}` : "";
