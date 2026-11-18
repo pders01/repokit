@@ -21,7 +21,11 @@ commits-core contracts, not wire descriptors. RPC entries use
 Hosts supply repository/worktree bindings, initial-ref policy, endpoint,
 authentication and fetch/transport. Adapters do not select repositories, navigate
 or mutate Git. Bindings and returned values are immutable snapshots; errors are
-sanitized and reads have finite local deadlines.
+sanitized and reads have finite local deadlines. The git-chat reading transport
+copies streamed chunks into a bounded buffer before Connect decodes them. It
+allows occasional empty chunks, but cancels bodies that exceed the byte cap,
+stop making progress, or reach the deadline. Fragmented reads yield periodically
+so caller cancellation can be processed even while chunks are ready.
 
 The git-chat adapter rejects normalization aliases and glob/pathspec-sensitive
 names. Patch completeness is unknown without structured omission evidence.

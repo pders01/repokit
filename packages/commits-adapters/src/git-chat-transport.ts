@@ -1,8 +1,10 @@
 import { createConnectTransport } from "@connectrpc/connect-web";
 import type { Transport } from "@connectrpc/connect";
-import { invalidRead, readOperation, readTimeout } from "./common.js";
+import { invalidRead, ReadingAdapterError, readOperation, readTimeout } from "./common.js";
 
 export const GIT_CHAT_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_EMPTY_CHUNKS = 64;
+const READS_PER_TURN = 256;
 export type ReadingFetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 export interface GitChatReadingTransportOptions {
   /** Explicit host-approved same-origin proxy/API base; never includes credentials. */
@@ -27,39 +29,72 @@ export function createGitChatReadingTransport(options: GitChatReadingTransportOp
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
     if (!allowed.has(url) || method !== "POST") invalidRead();
     const parent = init?.signal ?? (input instanceof Request ? input.signal : new AbortController().signal);
+    const deadline = performance.now() + timeoutMs;
     return readOperation(parent, timeoutMs, async (signal) => {
-      const response = await authenticatedFetch(input, { ...init, signal, redirect: "error" });
-      if (signal.aborted || response.redirected) {
-        // A host fetch may ignore cancellation and return after our local wait ended.
-        // Do not leave that late response (or a rejected redirect) streaming in the background.
-        void response.body?.cancel().catch(() => {});
+      const check = () => {
         signal.throwIfAborted();
-        invalidRead();
+        if (performance.now() >= deadline) throw new ReadingAdapterError("timeout");
+      };
+      check();
+      const response = await authenticatedFetch(input, { ...init, signal, redirect: "error" });
+      try {
+        check();
+        if (response.redirected) invalidRead();
+      } catch (error) {
+        // A host fetch may return after our local wait ended. Cancel late or redirected bodies.
+        void response.body?.cancel().catch(() => {});
+        throw error;
       }
       if (!response.body) return response;
       const reader = response.body.getReader();
-      const cancel = () => { void reader.cancel().catch(() => {}); };
+      let cancelled = false, drained = false;
+      const cancel = () => {
+        if (cancelled || drained) return;
+        cancelled = true;
+        void reader.cancel().catch(() => {});
+      };
       signal.addEventListener("abort", cancel, { once: true });
       try {
+        check();
         const declared = Number(response.headers.get("content-length"));
-        if (Number.isFinite(declared) && declared > GIT_CHAT_RESPONSE_BYTES) { cancel(); invalidRead(); }
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        while (true) {
+        if (Number.isFinite(declared) && declared > GIT_CHAT_RESPONSE_BYTES) invalidRead();
+        let bytes = new Uint8Array(0);
+        let size = 0, emptyChunks = 0;
+        for (let reads = 0; ; reads++) {
+          // Ready reads can otherwise monopolize microtasks and delay host/client abort timers.
+          if (reads && reads % READS_PER_TURN === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            check();
+          }
           const next = await reader.read();
-          signal.throwIfAborted();
-          if (next.done) break;
-          size += next.value.byteLength;
-          if (size > GIT_CHAT_RESPONSE_BYTES) { cancel(); invalidRead(); }
-          chunks.push(next.value);
+          check();
+          if (next.done) { drained = true; break; }
+          const length = next.value.byteLength;
+          if (!length) {
+            if (++emptyChunks > MAX_EMPTY_CHUNKS) invalidRead();
+            continue;
+          }
+          emptyChunks = 0;
+          const end = size + length;
+          if (end > GIT_CHAT_RESPONSE_BYTES) invalidRead();
+          if (end > bytes.length) {
+            const grown = new Uint8Array(Math.min(GIT_CHAT_RESPONSE_BYTES, Math.max(4096, bytes.length * 2, end)));
+            grown.set(bytes.subarray(0, size));
+            bytes = grown;
+          }
+          // Copy immediately: a small view may back onto a large or reused host buffer.
+          bytes.set(next.value, size);
+          size = end;
         }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
         // Preserve status and headers (including protocol errors/cookies), not just success JSON.
-        return new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers });
+        const bounded = new Response(bytes.subarray(0, size), {
+          status: response.status, statusText: response.statusText, headers: response.headers,
+        });
+        check();
+        return bounded;
       } finally {
         signal.removeEventListener("abort", cancel);
+        cancel();
         reader.releaseLock();
       }
     });

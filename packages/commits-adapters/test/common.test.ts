@@ -121,6 +121,19 @@ test("aborting before the operation's initial continuation issues no work", asyn
   assert.strictEqual(calls, 0);
 });
 
+test("aborting during parent listener registration issues no work", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("Fixture abort during registration", "AbortError");
+  const add = controller.signal.addEventListener.bind(controller.signal);
+  controller.signal.addEventListener = (...args: Parameters<typeof add>) => {
+    controller.abort(reason);
+    add(...args);
+  };
+  let calls = 0;
+  await assert.rejects(readOperation(controller.signal, 100, async () => { calls++; }), (error) => error === reason);
+  assert.strictEqual(calls, 0);
+});
+
 test("synchronous abort-and-throw does not leave an unhandled cancellation promise", async () => {
   const controller = new AbortController();
   await assert.rejects(

@@ -104,6 +104,64 @@ test("accepts the exact response byte boundary without clipping or rewriting fie
   assert.strictEqual(result.branches[0].name, "main");
 });
 
+test("copies fragmented UTF-8 from small views of a reused host buffer", async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ branches: [{ name: "café🙂" }], padding: "x".repeat(1_500) }));
+  const scratch = new Uint8Array(128);
+  let offset = 0, pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset === bytes.length) { controller.close(); return; }
+      if (pulls++ % 37 === 0) { controller.enqueue(scratch.subarray(17, 17)); return; }
+      const size = Math.min(5, bytes.length - offset);
+      const part = scratch.subarray(17, 17 + size);
+      part.set(bytes.subarray(offset, offset + size));
+      offset += size;
+      controller.enqueue(part);
+    },
+  }, { highWaterMark: 0 });
+  const result = await request(async () => new Response(body, { headers: { "content-type": "application/json" } }));
+  assert.strictEqual(result.branches[0].name, "café🙂");
+  assert.strictEqual(offset, bytes.length);
+  assert.strictEqual(body.locked, false);
+});
+
+test("cancels a non-progressing response instead of waiting for its eventual close", async () => {
+  let pulls = 0, cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (++pulls <= 70) controller.enqueue(new Uint8Array(0));
+      else { controller.enqueue(new TextEncoder().encode("{}")); controller.close(); }
+    },
+    cancel() { cancelled = true; },
+  });
+  await assert.rejects(request(async () => new Response(body, { headers: { "content-type": "application/json" } })));
+  assert.ok(cancelled);
+  assert.ok(pulls <= 70);
+  assert.strictEqual(body.locked, false);
+});
+
+test("honors caller cancellation while draining an otherwise ready fragmented response", async () => {
+  const controller = new AbortController();
+  const bytes = new TextEncoder().encode(JSON.stringify({ branches: [{ name: "main" }], padding: "x".repeat(600) }));
+  let offset = 0, cancelled = false, observed: AbortSignal | null | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    pull(stream) {
+      if (!offset) setTimeout(() => controller.abort(), 0);
+      if (offset === bytes.length) { stream.close(); return; }
+      stream.enqueue(bytes.subarray(offset, ++offset));
+    },
+    cancel() { cancelled = true; },
+  });
+  const transport = createGitChatReadingTransport(options(async (_input, init) => {
+    observed = init?.signal;
+    return new Response(body, { headers: { "content-type": "application/json" } });
+  }));
+  await assert.rejects(createClient(RepoService, transport).listBranches({}, { signal: controller.signal }));
+  assert.strictEqual(observed?.aborted, true);
+  assert.strictEqual(cancelled, true);
+  assert.ok(offset < bytes.length);
+});
+
 test("preserves host auth headers, POST and response headers without claiming or redirecting", async () => {
   let seen: RequestInit | undefined,
     responseCookie = "";

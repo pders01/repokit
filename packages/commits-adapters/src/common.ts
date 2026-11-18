@@ -114,7 +114,6 @@ export async function readOperation<T>(parent: AbortSignal, timeoutMs: number,
   parent.throwIfAborted();
   const controller = new AbortController();
   const relay = () => controller.abort(parent.reason);
-  parent.addEventListener("abort", relay, { once: true });
   let rejectAbort: (reason: unknown) => void = () => {};
   const abort = () => rejectAbort(controller.signal.reason);
   const cancelled = new Promise<never>((_, reject) => { rejectAbort = reject; });
@@ -122,6 +121,9 @@ export async function readOperation<T>(parent: AbortSignal, timeoutMs: number,
   const timer = setTimeout(() => controller.abort(new ReadingAdapterError("timeout")), timeoutMs);
   try {
     const pending = Promise.resolve().then(() => {
+      parent.addEventListener("abort", relay, { once: true });
+      // Abort may have happened before or during registration; there is no replay for late listeners.
+      if (parent.aborted) relay();
       controller.signal.throwIfAborted();
       return operation(controller.signal);
     });
