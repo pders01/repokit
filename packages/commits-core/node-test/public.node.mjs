@@ -165,7 +165,7 @@ test("incompatible failures keep explicit no-retry/reload semantics", async () =
   f.provider.listRefs = async () => { calls++; throw new RepositoryReadError("incompatible"); };
   const state = await start(f.provider);
   assert.equal(state.snapshot.reloadRequired, true);
-  assert.match(state.snapshot.error, /No repository read was sent/);
+  assert.match(state.snapshot.error, /does not support bounded repository reads/);
   state.retry(); state.retryDetail(); state.refresh(); await flush();
   assert.equal(calls, 1);
 });

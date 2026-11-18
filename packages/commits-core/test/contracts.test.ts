@@ -62,6 +62,11 @@ describe("portable commits contracts", () => {
       assert.throws(() => locationSearch({ ref }));
     for (const path of ["a\0b", "x".repeat(4097)])
       assert.throws(() => locationSearch({ ref: "HEAD", path }));
+    for (const path of [null, 0, ["file.ts"], { length: 7, includes: () => false }]) {
+      const input = { ref: "HEAD", path: path as unknown as string };
+      assert.throws(() => readingLocation(input), /Invalid exact-path filter/);
+      assert.throws(() => locationSearch(input), /Invalid exact-path filter/);
+    }
     assert.doesNotThrow(() => readingLocation({ ref: "HEAD", path: "x".repeat(4096) }));
   });
 

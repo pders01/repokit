@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { format } from "node:util";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import {
   READER_LIMITS,
   RepositoryReadError,
@@ -114,9 +114,9 @@ function reader(timeoutMs = 500, changed = () => {}) {
   states.push(state);
   return state;
 }
-// Promise-only fixtures settle without wall-clock polling or an external event loop.
-async function flush() {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
+// Let all ready promise continuations settle without guessing their depth.
+function flush() {
+  return nextTurn();
 }
 async function start(provider = new MemoryProvider(), location: CommitsLocation = LOCATION) {
   const state = reader();
@@ -135,6 +135,62 @@ function expectDetailFailure(state: CommitsReaderState) {
 }
 
 describe("continuation-boundary and pin-retention regressions", () => {
+  test("initial configure does not start duplicate work if changed synchronously rebinds", async () => {
+    const a = new MemoryProvider("a"), b = new MemoryProvider("b");
+    const state = reader(500, () => {
+      if (state.snapshot.scope?.key === "a") state.configure(b, LOCATION);
+    });
+    state.configure(a, LOCATION);
+    await flush();
+    assert.deepStrictEqual(a.calls, []);
+    assert.deepStrictEqual(b.calls.map((call) => call.method), ["listRefs", "resolve", "list"]);
+    assert.strictEqual(state.snapshot.scope?.key, "b");
+    assert.strictEqual(state.snapshot.loading, false);
+  });
+
+  test("synchronously echoing the published location is a no-op", async () => {
+    const provider = new MemoryProvider();
+    const state = reader(500, () => state.configure(provider, state.snapshot.location));
+    state.configure(provider, { ...LOCATION, commit: HEAD });
+    await flush();
+    assert.equal(state.snapshot.diff?.toCommit, HEAD);
+    assert.deepEqual(provider.calls.map(({ method }) => method), ["listRefs", "resolve", "list", "commit", "diff"]);
+  });
+
+  test("commit-only configure starts detail only for the selection kept by changed", async () => {
+    const provider = new MemoryProvider();
+    const state = reader(500, () => {
+      if (state.snapshot.location?.commit === HEAD) state.configure(provider, { ...LOCATION, commit: OTHER });
+    });
+    state.configure(provider, LOCATION);
+    await flush();
+    state.configure(provider, { ...LOCATION, commit: HEAD });
+    await flush();
+    assert.deepStrictEqual(provider.calls.filter((call) => call.method === "commit").map((call) => call.input), [OTHER]);
+    assert.strictEqual(provider.count("list"), 1);
+    assert.strictEqual(state.snapshot.diff?.toCommit, OTHER);
+  });
+
+  test("detail reset cannot issue the old selection against a provider bound by changed", async () => {
+    const a = new MemoryProvider("a"), b = new MemoryProvider("b");
+    let rebindOnReset = false;
+    const state = reader(500, () => {
+      if (rebindOnReset && !state.snapshot.selected) {
+        rebindOnReset = false;
+        state.configure(b, { ...LOCATION, commit: OTHER });
+      }
+    });
+    state.configure(a, { ...LOCATION, commit: HEAD });
+    await flush();
+    rebindOnReset = true;
+    state.retryDetail();
+    await flush();
+    assert.strictEqual(a.count("commit"), 1);
+    assert.deepStrictEqual(b.calls.filter((call) => call.method === "commit").map((call) => call.input), [OTHER]);
+    assert.strictEqual(state.snapshot.scope?.key, "b");
+    assert.strictEqual(state.snapshot.diff?.toCommit, OTHER);
+  });
+
   test("removing an anchor during its held lookup resolves the same ref afresh and fences the late result", async () => {
     const provider = new MemoryProvider();
     const held = deferred<ReadResult<Entry>>();
@@ -270,6 +326,66 @@ describe("continuation-boundary and pin-retention regressions", () => {
     state.configure(provider, undefined);
     await flush();
     assert.strictEqual(state.snapshot.revision?.commit, HEAD);
+    assert.strictEqual(provider.count("resolve"), 1);
+  });
+
+  test("publishes the discovered route with the pin before the first page and retains both on retry", async () => {
+    const provider = new MemoryProvider();
+    const list = provider.list;
+    const published: Array<[CommitsLocation | undefined, string | undefined]> = [];
+    let updated = false;
+    const state = reader(500, () => {
+      const { location, revision } = state.snapshot;
+      if (revision) published.push([location, revision.commit]);
+      if (location && revision && !updated) {
+        updated = true;
+        state.configure(provider, { ...location, commit: OTHER });
+      }
+    });
+    provider.list = async (query, signal) => {
+      provider.record("list", query, signal);
+      throw new Error("first page unavailable");
+    };
+    state.configure(provider, undefined);
+    await flush();
+    expectHistoryFailure(state);
+    assert.deepStrictEqual(published[0], [{ ref: LOCATION.ref }, HEAD]);
+    assert.strictEqual(state.snapshot.location?.commit, OTHER);
+    provider.tip = OTHER;
+    provider.list = list;
+    state.retry();
+    await flush();
+    assert.strictEqual(state.snapshot.error, "");
+    assert.strictEqual(state.snapshot.revision?.commit, HEAD);
+    assert.strictEqual(state.snapshot.location?.commit, OTHER);
+    assert.strictEqual(state.snapshot.diff?.toCommit, OTHER);
+    assert.strictEqual(provider.count("describe"), 1);
+    assert.strictEqual(provider.count("resolve"), 1);
+    assert.strictEqual(provider.count("list"), 2);
+  });
+
+  test("retry of a failed refreshed first page uses the new pin, not the old anchor or a newer tip", async () => {
+    const provider = new MemoryProvider();
+    const list = provider.list;
+    const state = await start(provider, { ...LOCATION, anchor: HEAD, commit: OTHER });
+    provider.tip = OTHER;
+    provider.list = async (query, signal) => {
+      provider.record("list", query, signal);
+      throw new Error("refresh page unavailable");
+    };
+    state.refresh();
+    assert.strictEqual(state.snapshot.location?.anchor, undefined);
+    await flush();
+    expectHistoryFailure(state);
+    assert.strictEqual(state.snapshot.revision?.commit, OTHER);
+    assert.strictEqual(state.snapshot.location?.commit, OTHER);
+    provider.tip = id(901);
+    provider.list = list;
+    state.retry();
+    await flush();
+    assert.strictEqual(state.snapshot.error, "");
+    assert.strictEqual(state.snapshot.revision?.commit, OTHER);
+    assert.strictEqual(state.snapshot.diff?.toCommit, OTHER);
     assert.strictEqual(provider.count("resolve"), 1);
   });
 
@@ -416,6 +532,22 @@ describe("CommitsReaderState identity and exact reads", () => {
 });
 
 describe("CommitsReaderState cancellation and isolation", () => {
+  test("a synchronous provider throw during rebind does not escape the cancellation race", async () => {
+    const a = new MemoryProvider("a"), b = new MemoryProvider("b");
+    const state = reader();
+    a.listRefs = (signal) => {
+      a.record("listRefs", undefined, signal);
+      state.configure(b, LOCATION);
+      throw new Error("discarded fixture failure");
+    };
+    state.configure(a, LOCATION);
+    await flush();
+    assert.strictEqual(a.calls[0].signal.aborted, true);
+    assert.strictEqual(state.snapshot.scope?.key, "b");
+    assert.strictEqual(state.snapshot.error, "");
+    assert.strictEqual(b.count("list"), 1);
+  });
+
   test("a stale A resolve cannot issue an A list or a B follow-on", async () => {
     const a = new MemoryProvider("a"),
       b = new MemoryProvider("b");
@@ -648,6 +780,22 @@ describe("CommitsReaderState response validation and budgets", () => {
     assert.strictEqual(state.snapshot.error, "");
   });
 
+  test("retains a valid default for retry when resolving it fails", async () => {
+    const provider = new MemoryProvider();
+    const resolve = provider.resolve;
+    provider.resolve = async () => { throw new Error("resolve unavailable"); };
+    const state = reader();
+    state.configure(provider, undefined);
+    await flush();
+    expectHistoryFailure(state);
+    provider.resolve = resolve;
+    state.retry();
+    await flush();
+    assert.strictEqual(provider.count("describe"), 1);
+    assert.strictEqual(state.snapshot.location?.ref, LOCATION.ref);
+    assert.strictEqual(state.snapshot.revision?.commit, HEAD);
+  });
+
   test("rejects an out-of-scope description before resolution or listing", async () => {
     const provider = new MemoryProvider();
     provider.describe = async () => ({
@@ -801,6 +949,23 @@ describe("CommitsReaderState response validation and budgets", () => {
     assert.strictEqual(provider.count("list"), 2);
   });
 
+  for (const length of [40, 64]) {
+    test(`requires exact equality when resolving a full ${length}-digit object ID`, async () => {
+      const provider = new MemoryProvider();
+      const requested = id(100, length);
+      provider.tip = id(900, length);
+      const state = await start(provider, { ref: requested });
+      expectHistoryFailure(state);
+      assert.strictEqual(state.snapshot.revision, undefined);
+      assert.strictEqual(provider.count("list"), 0);
+      provider.tip = requested;
+      state.retry();
+      await flush();
+      assert.deepStrictEqual(state.snapshot.revision, { requestedRef: requested, commit: requested });
+      assert.strictEqual(provider.count("list"), 1);
+    });
+  }
+
   test("rejects an anchor lookup returning a different object without resolving or listing", async () => {
     const provider = new MemoryProvider();
     provider.commit = async () => provider.result(entry(OTHER));
@@ -895,6 +1060,53 @@ describe("CommitsReaderState response validation and budgets", () => {
     assert.notStrictEqual(state.snapshot.limitNotice, "");
   });
 
+  test("even initial and loading snapshots have frozen empty arrays", async () => {
+    const provider = new MemoryProvider();
+    const state = reader();
+    assert.ok(Object.isFrozen(state.snapshot.refs));
+    assert.ok(Object.isFrozen(state.snapshot.commits));
+    state.configure(provider, LOCATION);
+    assert.ok(Object.isFrozen(state.snapshot.refs));
+    assert.ok(Object.isFrozen(state.snapshot.commits));
+    await flush();
+    state.configure(undefined, undefined);
+    assert.ok(Object.isFrozen(state.snapshot.refs));
+    assert.ok(Object.isFrozen(state.snapshot.commits));
+  });
+
+  test("retains only declared DTO fields, detached from mutable provider values", async () => {
+    const provider = new MemoryProvider();
+    const extra = { unrelated: true };
+    Object.assign(provider.scope, { extra });
+    const row = { ...entry(), extra };
+    const ref = { name: "main", selector: LOCATION.ref, kind: "branch" as const, extra };
+    const base = { kind: "commit" as const, commit: PARENT, extra };
+    const completeness = { kind: "partial" as const, reason: "Omitted lines", extra };
+    const file = { path: "file.ts", fromPath: "", status: "modified", additions: 1, deletions: 0, extra };
+    const value = { ...patch(), base, completeness, files: [file], extra };
+    provider.rows = [row];
+    provider.entries.set(HEAD, row);
+    provider.listRefs = async () => provider.result([ref]);
+    provider.diff = async () => provider.result(value);
+    const state = await start(provider, { ...LOCATION, commit: HEAD });
+    const { scope, refs, commits, selected, diff } = state.snapshot;
+    for (const dto of [scope, refs[0], commits[0], selected, diff, diff?.base, diff?.completeness, diff?.files?.[0]]) {
+      assert.ok(dto);
+      assert.ok(Object.isFrozen(dto));
+      assert.ok(!Object.hasOwn(dto, "extra"));
+    }
+    row.parentShas[0] = OTHER;
+    ref.name = "moved";
+    file.path = "different.ts";
+    completeness.reason = "Changed";
+    value.files.length = 0;
+    assert.ok(Object.isFrozen(diff?.files));
+    assert.deepStrictEqual(selected?.parentShas, [PARENT]);
+    assert.strictEqual(refs[0].name, "main");
+    assert.strictEqual(diff?.files?.[0].path, "file.ts");
+    assert.deepStrictEqual(diff?.completeness, { kind: "partial", reason: "Omitted lines" });
+  });
+
   test("empty history is successful, not an error or a row-limit notice", async () => {
     const provider = new MemoryProvider();
     provider.rows = [];
@@ -914,7 +1126,7 @@ describe("CommitsReaderState response validation and budgets", () => {
     const state = await start(provider);
     assert.strictEqual(state.snapshot.reloadRequired, true);
     assert.ok(state.snapshot.error.includes("Restart or update the server"));
-    assert.ok(state.snapshot.error.includes("No repository read was sent"));
+    assert.match(state.snapshot.error, /does not support bounded repository reads/);
     state.retry();
     state.retryDetail();
     state.refresh();
@@ -925,6 +1137,45 @@ describe("CommitsReaderState response validation and budgets", () => {
     assert.strictEqual(state.snapshot.error, "");
     assert.strictEqual(state.snapshot.reloadRequired, false);
     assert.strictEqual(state.snapshot.commits.length, 1);
+  });
+
+  test("an incompatible detail blocks the binding even if concurrent history fails later", async () => {
+    const provider = new MemoryProvider();
+    const pendingPage = deferred<Awaited<ReturnType<CommitsProvider["list"]>>>();
+    provider.list = (query, signal) => {
+      provider.record("list", query, signal);
+      return pendingPage.promise;
+    };
+    provider.commit = async (sha, signal) => {
+      provider.record("commit", sha, signal);
+      throw new RepositoryReadError("incompatible");
+    };
+    const state = await start(provider);
+    state.configure(provider, { ...LOCATION, commit: HEAD });
+    await flush();
+    assert.strictEqual(state.snapshot.reloadRequired, true);
+    assert.strictEqual(state.snapshot.loading, false);
+    assert.strictEqual(state.snapshot.detailLoading, false);
+    assert.strictEqual(provider.calls.find((call) => call.method === "list")?.signal.aborted, true);
+    pendingPage.reject(new RepositoryReadError("unavailable"));
+    await flush();
+    assert.strictEqual(state.snapshot.error, "");
+    const calls = provider.calls.length;
+    state.configure(provider, { ...LOCATION, ref: "other", commit: OTHER });
+    state.detach();
+    state.attach();
+    state.configure(provider, undefined);
+    state.retry();
+    state.retryDetail();
+    state.refresh();
+    await state.more();
+    assert.strictEqual(state.snapshot.reloadRequired, true);
+    assert.match(state.snapshot.detailError, /reload/);
+    assert.strictEqual(provider.calls.length, calls);
+    state.configure(new MemoryProvider("replacement"), { ...LOCATION, commit: OTHER });
+    await flush();
+    assert.strictEqual(state.snapshot.reloadRequired, false);
+    assert.strictEqual(state.snapshot.diff?.toCommit, OTHER);
   });
 
   test("safe adapter timeouts are useful without rendering arbitrary backend errors", async () => {

@@ -118,13 +118,13 @@ export function fullCommit(value: string): string {
   return value;
 }
 export function readingLocation(value: CommitsLocation): CommitsLocation {
-  if (typeof value.ref !== "string" || !value.ref || value.ref.length > 1024 || /[\0\r\n]/.test(value.ref))
+  const { ref, path, anchor, commit } = value;
+  if (typeof ref !== "string" || !ref || ref.length > 1024 || /[\0\r\n]/.test(ref))
     throw new Error("Invalid history ref.");
-  if (value.path !== undefined && (value.path.length > 4096 || value.path.includes("\0")))
+  if (path !== undefined && (typeof path !== "string" || path.length > 4096 || path.includes("\0")))
     throw new Error("Invalid exact-path filter.");
-  return Object.freeze({ ref: value.ref, ...(value.anchor !== undefined ? { anchor: fullCommit(value.anchor) } : {}),
-    ...(value.path !== undefined ? { path: value.path } : {}),
-    ...(value.commit !== undefined ? { commit: fullCommit(value.commit) } : {}) });
+  return Object.freeze({ ref, ...(anchor !== undefined ? { anchor: fullCommit(anchor) } : {}),
+    ...(path !== undefined ? { path } : {}), ...(commit !== undefined ? { commit: fullCommit(commit) } : {}) });
 }
 
 /** Only the host persists locations; opaque scope keys are never URL identities. */

@@ -24,16 +24,25 @@ reader.detach();
 ```
 
 `configure()` starts finite reads; the host owns navigation and passes new
-locations back in. State instances do not share caches or selections. Exact full
-SHA-1/SHA-256 IDs pin pagination and independent detail; refresh explicitly
-re-resolves a symbolic ref. Scope checks, cancellation fences, finite local
-waits, immutable snapshots, page/row/ref/patch bounds, safe failures and explicit
-retries define the reader behavior. Reconnect with `attach()` and
-`configure()`; unfinished reads restart, accepted pins remain stable.
+locations back in. `changed()` may synchronously configure a new location or
+provider; superseded work does not continue against that binding. State instances
+do not share caches or selections. Exact full SHA-1/SHA-256 IDs pin pagination
+and independent detail. The effective location and pin are visible together
+before the first page. Retry retains an accepted default and pin even if that
+page failed; refresh explicitly re-resolves a symbolic ref.
+
+Scope checks, cancellation fences, finite local waits, immutable snapshots,
+page/row/ref/patch bounds, safe failures and explicit retries define the reader
+behavior. Reconnect with `attach()` and `configure()`; unfinished reads restart,
+accepted pins remain stable. An `incompatible` failure stops reads for the
+current provider binding and leaves `reloadRequired` set across route changes and
+reconnects. Configure a replacement provider or unbind to reset that state.
 
 `CommitEntry.authorTime` is bigint seconds since the Unix epoch. Plain data shapes
 are structurally compatible with Chatworks host data and git-chat wire values;
-they do not import either. Received data are cloned/frozen by state validation.
+they do not import either. State validation copies only declared fields and
+freezes the resulting snapshots. The core validates path filters as strings and
+preserves their literal spelling; providers may refuse unsupported paths.
 `CommitsIntentDetail` describes UI-to-host intent only: it grants no navigation,
 agent, execution or mutation authority. Node users need not use UI intents.
 
