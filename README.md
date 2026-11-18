@@ -15,9 +15,8 @@ private/unpublished, and have experimental APIs.
 | [@jpahd/commits-adapters](packages/commits-adapters/README.md) | Read-only git-chat Commits provider and transport helpers | Standard ESM; Connect/Protobuf peers |
 | [@jpahd/git-chat-protocol](packages/git-chat-protocol/README.md) | Generated git-chat message and service descriptors | Standard ESM; Protobuf |
 
-Native Node APIs and git-chat RPC are independent access paths with different
-capabilities. Chatworks supplies browser UI; Repokit supplies no application shell,
-editor plugin or annotation RPC server.
+Native Node APIs and git-chat RPC expose different [capabilities](docs/compatibility.md).
+Chatworks supplies browser UI; hosts supply repository selection and authority.
 
 ## Build and verify
 
@@ -28,16 +27,14 @@ npm ci --ignore-scripts
 npm run verify
 ```
 
-`verify` builds packages, checks types, runs Node tests and checks packed consumers.
-For individual steps, use `npm run build`, `npm run check`, `npm test` and
-`npm run test:packed`. The packed check requires built output. Package-local
-commands are listed in each README.
+`verify` builds in dependency order, checks types, runs Node tests and tests real
+npm tarballs. Run `npm run build`, `npm run check` or `npm test` for individual
+checks; `npm run test:packed` requires built output.
 
 ## Consume compiled packages
 
-Use public package exports and supply their declared dependencies and peers.
-Packages emit ESM JavaScript and TypeScript declarations. Node filesystem/Git
-entries are not browser-safe; portable contracts and state can be used separately.
+Import compiled public exports, with declared dependencies and peers. Portable
+contracts and state can be used separately from native Node/Git entries.
 
 ```js
 import { getRepositoryFile } from '@jpahd/repository-core';
@@ -47,7 +44,8 @@ const file = await getRepositoryFile('/path/to/repository', 'README.md', 'HEAD')
 
 ### Export six tarballs
 
-Pack all workspaces from a selected full Repokit commit SHA into an empty directory:
+In a clean checkout of the selected full Repokit commit SHA, install as above,
+then verify and pack into an empty directory outside the checkout:
 
 ```sh
 npm run verify
@@ -56,37 +54,19 @@ mkdir -p "$ARTIFACTS"
 npm pack --workspaces --ignore-scripts --offline --pack-destination "$ARTIFACTS"
 ```
 
-This produces six npm archives, not a registry release. Provision third-party
-dependencies separately. Consumers select and validate the artifacts they install;
-Chatworks' development tooling requires the complete six-package set. Keep shared
-Protobuf descriptors and peers deduplicated. See [compatibility](docs/compatibility.md)
-for dependency and type-library requirements.
+Supply the six npm archives and their third-party dependencies to consumers.
+Chatworks development tooling requires the complete set. Validate the artifacts in
+the consuming project and [deduplicate wire dependencies](docs/compatibility.md#runtime-and-types).
 
 ## Annotation CLI
 
 ```sh
-node packages/source-annotations/dist/bin.js --help
-node packages/source-annotations/dist/bin.js --cwd /repo --data-dir /private/base list
+npm run --silent annotations -- --cwd /repo --data-dir /private/disposable-base list
 ```
 
-The installed binary is `source-annotations`. Success writes one JSON result to
-stdout; errors go to stderr. Use an explicit disposable private data directory
-for development, outside checkouts and `.git` ancestry.
-
-The store uses schema 1. Its base is selected by the service constructor or
-`--data-dir`, then `PI_WEBUI_ANNOTATIONS_DIR`, then
-`~/.local/share/pi-webui/annotations`. Import/export is explicit; updates and
-deletes require the current revision. See [annotation format and storage](docs/annotations.md).
-
-## Host responsibilities
-
-Hosts select repositories and bind credentials, authenticated identity, request
-scope and mutation authority. Source text and annotation provenance are data, not
-authorization or model instructions. Resource bounds are not an OS sandbox.
-
-git-chat owns the Go wire schema and has no annotation RPC. Connecting to it does
-not synchronize private notes. A browser or non-Node editor needs a host-provided
-RPC or CLI bridge for native operations.
+The installed binary is `source-annotations`. For development, always set an
+explicit disposable data directory outside checkouts and `.git` ancestry.
+See [CLI, storage defaults and recovery](docs/annotations.md).
 
 ## Documentation
 

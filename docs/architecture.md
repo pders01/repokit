@@ -1,26 +1,11 @@
 # Architecture
 
-Repokit separates repository capabilities from their presentation and transport.
-Native Git and annotation services run in Node. Portable contracts and state can
-be consumed by browsers, editors or other hosts.
-
 ## Access paths
 
-```text
-Node application                           RPC client
-       |                                        |
-Repokit package API                       git-chat Connect API
-       |                                        |
-local Node implementation                 Go implementation
-       |                                        |
-   local Git                              server-side Git
-```
-
-Direct Node use and git-chat RPC are complementary, independently implemented
-access paths. A common interface describes supported operations; it does not
-supply missing capabilities or guarantee backend parity.
-
-## Dependencies
+Direct Node use runs the native Git and annotation services in the host process.
+git-chat RPC runs supported operations on a separate Go server. Shared contracts
+do not supply missing capabilities or guarantee backend parity; see
+[compatibility](compatibility.md).
 
 ```text
 source-annotations -------> repository-core
@@ -30,42 +15,29 @@ commits-adapters ---------> commits-core
 context-records            (independent)
 ```
 
-Headless packages do not import Chatworks, Lit, application state or editor APIs.
-git-chat owns `proto/gitchat/v1` and the Go server. The protocol package contains
-generated TypeScript descriptors; Chatworks' compatibility entries forward those
-same objects.
+git-chat owns `proto/gitchat/v1` and the Go server; Repokit ships generated
+[TypeScript descriptors](../packages/git-chat-protocol/docs/GENERATION.md).
 
-Chatworks owns browser components, including optional `/source-annotations`,
-`/commits-reader` and `/repository-ui` entries. Editor integrations own commands,
-buffers and host lifecycle. Node-compatible hosts can embed services directly;
-other hosts need a transport or CLI bridge.
+## Host and presentation boundaries
+
+Headless packages do not import Chatworks, Lit, application state or editor APIs.
+Chatworks owns optional `/source-annotations`, `/commits-reader` and
+`/repository-ui` components. Editors own their commands, buffers and lifecycle.
+Node hosts can embed native services; a browser or non-Node editor needs a
+host-provided transport or CLI bridge for native operations.
+
+Hosts bind repository selection, credentials, authenticated identity, request
+scope and mutation policy. Neither UI events nor annotation provenance confer
+authority. Source text and annotation bodies are data, not model instructions.
+git-chat has no annotation RPC and does not synchronize private notes. See
+[annotation storage and privacy](annotations.md#storage-identity-and-portability).
 
 ## Source identity
 
-Immutable reads identify repository scope, resolved commit, path, blob and range
-where applicable. Branch names and display labels are not immutable identities.
-Annotation placement is derived from an immutable anchor and never rewrites it.
-Ambiguous matches remain unplaced. Missing, stale, refused and incomplete results
-are distinct from successful empty results.
+Use repository scope, resolved commit, path, blob and range where applicable.
+Branch names and display labels are not immutable identities. Annotation placement
+never rewrites its original anchor; ambiguous matches remain unplaced. Missing,
+stale, refused and incomplete results are distinct from successful empty results.
 
-Mutable workspace reads have no snapshot guarantee. Editor buffers and live files
-must not be presented as committed Git content. See [compatibility](compatibility.md)
-for API-specific bounds and refusals.
-
-## Authority and private data
-
-Hosts bind repository selection, credentials, authenticated identity, request
-scope and mutation policy. Libraries do not derive authorization from UI events
-or author provenance.
-
-Authored annotations and derived context have separate lifecycles and privacy.
-git-chat has no annotation RPC; its connection does not upload local notes.
-Annotation storage and import/export are explicit. Importing a package does not
-initialize a store. See [annotation storage](annotations.md).
-
-## Package boundary
-
-Consumers use compiled public exports with declared dependencies and peers.
-Normal builds use committed protocol artifacts. Schema updates use explicitly
-selected git-chat inputs and the protocol package's
-[generation guide](../packages/git-chat-protocol/docs/GENERATION.md).
+Mutable workspace reads have no snapshot guarantee. Do not present editor buffers
+or live files as committed Git content. Resource bounds are not an OS sandbox.

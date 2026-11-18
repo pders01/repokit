@@ -31,14 +31,10 @@ cancellation does not establish server-side cancellation.
 
 ## Dependencies
 
-Commits-core, git-chat-protocol, Protobuf and Connect are peers. Supply matching
-private core/protocol artifacts and deduplicate the wire dependency graph. No UI
-package is required.
-
-The Connect-web transport uses standard fetch primitives and an explicit
-host-injected fetch. Connect 2.1 declarations require DOM/fetch type libraries
-(`HeadersInit`) even in Node TypeScript consumers; this is not a DOM runtime
-dependency. See [compatibility](../../docs/compatibility.md).
+Commits-core, git-chat-protocol, Protobuf, Connect and Connect-web are peers.
+Supply matching artifacts, deduplicate wire dependencies and inject standard
+fetch for Connect-web. Connect 2.1 needs DOM/fetch types (`HeadersInit`), not a
+DOM runtime. See [compatibility](../../docs/compatibility.md#runtime-and-types).
 
 ## Build and verify
 
@@ -51,6 +47,4 @@ npm test
 npm run check:package
 ```
 
-`check:package` checks a local archive's integrity and module/declaration closure.
-The workspace's `test:packed` checks consumption of the actual package archives.
-See [workspace commands](../../README.md#build-and-verify).
+See [workspace verification](../../README.md#build-and-verify) for packed consumer checks.
