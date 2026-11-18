@@ -57,13 +57,9 @@ edits cannot change those sources. Discovery does not skip a failed object read
 and publish a success for the rest. Info/ref inventory inherently describes the
 repository at the time of each inventory read, not a transaction across calls.
 
-The optional `@jpahd/repository-core/workspace` entry preserves bounded mutable
-working-tree status, directory/file previews and staged/unstaged/untracked diffs.
-See [workspace reads and limitations](docs/workspace.md). It is separate from
-immutable snapshot APIs: live files are not a consistent Git snapshot. Blame and
-Markdown discovery use the immutable APIs, not working-tree projections. Consumers
-select and authorize a repository themselves; this package neither discovers
-application workspaces nor grants writer authority.
+`@jpahd/repository-core/workspace` supplies [live status, previews and diffs](docs/workspace.md),
+not a consistent snapshot. The host selects and authorizes the repository; the
+package does not discover workspaces or grant authority.
 
 ## Bounds and refusals
 
