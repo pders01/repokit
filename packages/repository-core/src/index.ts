@@ -1,3 +1,10 @@
+/**
+ * Read files, history and diffs from local Git objects. Import these exports
+ * from `@jpahd/repository-core`. For uncommitted changes use the separate
+ * `@jpahd/repository-core/workspace` entry.
+ *
+ * @module repository-core
+ */
 export type * from "./contracts.js";
 export {
   compareRepositoryRefs,

@@ -1,11 +1,19 @@
+/**
+ * Import from `@jpahd/repository-core/workspace` to read live files and index changes.
+ * Status, metadata and file contents can change between calls. Use the repository
+ * root as `cwd`; path checks do not protect against concurrent filesystem changes.
+ *
+ * @module
+ */
 import { lstat, open, opendir, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { runGit } from "./git.js";
 import { decodeTextPreview } from "./text-preview.js";
 
+/** Which version of a live change a row or patch describes. */
 export type ChangeBucket = "staged" | "unstaged" | "untracked" | "conflicted";
 
-/** A live working-tree diff capture, without host/session/protocol identity. */
+/** One patch from a status row. A partially staged file can produce two captures. */
 export interface WorkspaceCapturedDiff {
   path: string;
   bucket: ChangeBucket;
@@ -13,6 +21,7 @@ export interface WorkspaceCapturedDiff {
   truncated: boolean;
 }
 
+/** A changed path in one bucket. Missing line counts mean unavailable statistics, not zero lines. */
 export interface WorkspaceFile {
   path: string;
   fromPath?: string;
@@ -22,6 +31,7 @@ export interface WorkspaceFile {
   deletions?: number;
 }
 
+/** A status observation. An unborn branch lacks a head commit. */
 export interface WorkspaceStatus {
   isGit: boolean;
   branch: string;
@@ -29,17 +39,24 @@ export interface WorkspaceStatus {
   files: WorkspaceFile[];
 }
 
+/** One live directory entry. For a symlink, size describes the link itself. */
 export interface WorkspaceTreeEntry {
   name: string;
   type: "file" | "directory" | "symlink";
   size: number;
 }
 
+/** A live preview returned by {@link getWorkspaceFilePreview}, without a Git object ID. */
 export interface WorkspaceFilePreview {
+  /** Path relative to the workspace root. */
   path: string;
+  /** Decoded text, or an empty string when binary is true. */
   content: string;
+  /** File size in bytes observed before the file was opened. */
   size: number;
+  /** The preview contains NUL or cannot be decoded as UTF-8. */
   binary: boolean;
+  /** The observed size exceeded 256 KiB. */
   truncated: boolean;
   language?: string;
 }
@@ -51,6 +68,13 @@ const MAX_DIRECTORY_RESULTS = 500;
 const DIRECTORY_STAT_CONCURRENCY = 8;
 const EXCLUDED_DIRECTORIES = new Set([".git", ".pi-webui", "node_modules"]);
 
+/**
+ * Read Git status and attach line counts where available.
+ * @param cwd - Repository root.
+ * @returns A row per change bucket. A nonzero status exit returns
+ * `isGit: false`; an empty file list alone does not establish a clean tree.
+ * @throws On timeout, metadata overflow or undecodable status output.
+ */
 export async function getWorkspaceStatus(cwd: string): Promise<WorkspaceStatus> {
   const status = await git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   if (status.exitCode !== 0) return { isGit: false, branch: "", files: [] };
@@ -76,6 +100,13 @@ export async function getWorkspaceStatus(cwd: string): Promise<WorkspaceStatus> 
   };
 }
 
+/**
+ * Look up one path in status and read a patch for each matching row.
+ * @param cwd - Repository root.
+ * @param path - Relative path or absolute path inside the root.
+ * @returns An empty list if no row matches. The patches are not an atomic snapshot.
+ * @throws If status is unavailable or a requested patch cannot be read.
+ */
 export async function captureWorkspaceDiffs(cwd: string, path: string): Promise<WorkspaceCapturedDiff[]> {
   const safePath = workspaceRelativePath(cwd, path, true);
   const status = await getWorkspaceStatus(cwd);
@@ -90,6 +121,14 @@ export async function captureWorkspaceDiffs(cwd: string, path: string): Promise<
   );
 }
 
+/**
+ * Read a patch from the index or working tree.
+ * @param cwd - Repository root.
+ * @param path - Nonempty relative path. Git treats pathspec metacharacters literally.
+ * @param bucket - Staged changes compare the index; unstaged and conflicted
+ * changes use Git's working-tree diff. Untracked files are compared with /dev/null.
+ * @returns A text preview clipped at 2 MiB. A clipped patch may not be applicable.
+ */
 export async function getWorkspaceDiff(
   cwd: string,
   path: string,
@@ -120,6 +159,16 @@ export async function getWorkspaceDiff(
   };
 }
 
+/**
+ * List the first 500 sorted entries, directories first. There is no continuation
+ * token. The listing omits directories named .git, .pi-webui and node_modules;
+ * that filter is not access control.
+ *
+ * @param cwd - Repository root.
+ * @param path - Relative directory path. Use an empty string for the root.
+ * @throws On the 5,001st scanned entry, including excluded names, or when
+ * a filename cannot be decoded. Overflow does not return a partial listing.
+ */
 export async function listWorkspaceDirectory(
   cwd: string,
   path: string,
@@ -166,6 +215,13 @@ export async function listWorkspaceDirectory(
   return results;
 }
 
+/**
+ * Read up to 256 KiB from a file on disk, including uncommitted edits.
+ * @param cwd - Repository root.
+ * @param path - Relative path or absolute path inside the root.
+ * @returns UTF-8 text or, for NUL or malformed bytes, `binary: true` and empty content.
+ * @throws If the resolved path leaves the root or does not identify a regular file.
+ */
 export async function getWorkspaceFilePreview(
   cwd: string,
   path: string,
@@ -197,6 +253,7 @@ export async function getWorkspaceFilePreview(
   };
 }
 
+/** Map paths from NUL-delimited Git numstat output to line counts. Binary markers are omitted. */
 export function parseNumstat(raw: string): Map<string, { additions: number; deletions: number }> {
   const entries = raw.split("\0");
   const stats = new Map<string, { additions: number; deletions: number }>();
@@ -219,6 +276,7 @@ export function parseNumstat(raw: string): Map<string, { additions: number; dele
   return stats;
 }
 
+/** Parse porcelain v1 status with NUL separators. Partially staged files produce two rows. */
 export function parsePorcelain(raw: string): WorkspaceFile[] {
   const entries = raw.split("\0");
   const files: WorkspaceFile[] = [];

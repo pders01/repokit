@@ -1,9 +1,21 @@
+/**
+ * Import from `@jpahd/repository-core/bounded-stream` to collect a prefix of a byte stream.
+ *
+ * @module
+ */
+
+/** Retained bytes. Truncation distinguishes an exact fit from a longer stream with the same prefix. */
 export interface BoundedStreamResult {
   bytes: Uint8Array;
   truncated: boolean;
 }
 
-/** Drain Node or Web streams, retaining at most the requested number of bytes. */
+/**
+ * Drain a byte stream, continuing to consume input after the retention limit.
+ * @param stream - Web stream or async iterable of byte chunks.
+ * @param maximumBytes - Bytes to keep. Omitting this retains the entire stream.
+ * @throws RangeError for a negative limit or a value that is not a safe integer.
+ */
 export async function readBoundedStream(
   stream: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>,
   maximumBytes?: number,

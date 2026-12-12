@@ -1,3 +1,9 @@
+/**
+ * Import from `@jpahd/repository-core/git` for direct Git execution and per-operation limits.
+ * Only pass commands chosen by the host. A time or output limit is not a sandbox.
+ *
+ * @module
+ */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { readBoundedStream } from "./bounded-stream.js";
@@ -7,7 +13,14 @@ const GIT_DEADLINE_MS = 10_000;
 const MAX_METADATA_BYTES = 8 * 1024 * 1024;
 const budgets = new AsyncLocalStorage<{ deadline: number; remaining: number; exceeded: boolean }>();
 
-/** Bound aggregate Git work, including loops that reuse cached objects. Budgets cannot be nested. */
+/**
+ * Share one deadline and command allowance across asynchronous Git calls.
+ * @param operation - Callback whose Git commands consume the budget.
+ * @param limits - Defaults to 20 seconds and 4,096 commands.
+ * @returns The callback result if the budget is still valid when it finishes.
+ * @throws For nested budgets, invalid limits or exhaustion. Catching a command
+ * error inside the callback does not reset an exhausted budget.
+ */
 export async function withGitBudget<T>(operation: () => Promise<T>, limits = { timeoutMs: 20_000, commands: 4096 }): Promise<T> {
   if (budgets.getStore()) throw new Error("Git work budgets cannot be nested");
   if (!Number.isFinite(limits.timeoutMs) || limits.timeoutMs < 0 || !Number.isSafeInteger(limits.commands) || limits.commands < 0) {
@@ -23,6 +36,11 @@ export async function withGitBudget<T>(operation: () => Promise<T>, limits = { t
   });
 }
 
+/**
+ * Check the deadline in a loop that may reuse cached Git objects.
+ * Does nothing outside an active budget.
+ * @throws If the deadline has passed or the budget was exhausted.
+ */
 export function assertGitBudget(): void {
   const budget = budgets.getStore();
   if (budget && (budget.exceeded || performance.now() >= budget.deadline)) {
@@ -32,13 +50,16 @@ export function assertGitBudget(): void {
   }
 }
 
+/** Retained command output. Check timedOut and exitCode before parsing stdout. */
 export interface GitResult {
+  /** Raw stdout prefix, before text decoding. */
   bytes: Uint8Array;
   stdout: string;
   stderr: string;
   exitCode: number;
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
+  /** Either stdout or stderr exceeded its own retention limit. */
   truncated: boolean;
   timedOut: boolean;
 }
@@ -48,6 +69,12 @@ export interface GitResult {
  * Callers must choose read-only commands; this low-level helper is not a command
  * allowlist or a security sandbox. Requires trusted repository-local config.
  * Replacement objects, lazy fetch and fsmonitor are off.
+ *
+ * @param cwd - Working directory of the Git process.
+ * @param args - Git arguments without the executable name.
+ * @param maximumStdoutBytes - Bytes to retain, default 8 MiB. Stderr retains up to 64 KiB.
+ * @returns Command status and output, including nonzero exits. Each child has
+ * at most ten seconds, shortened by any active budget.
  */
 export async function runGit(cwd: string, args: string[], maximumStdoutBytes?: number): Promise<GitResult> {
   const maximumBytes = maximumStdoutBytes ?? MAX_METADATA_BYTES;

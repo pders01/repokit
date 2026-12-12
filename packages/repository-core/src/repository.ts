@@ -23,6 +23,13 @@ const MAX_TREE_ENTRIES = 2_000;
 const MAX_COMPARE_FILES = 2_000;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+/**
+ * Read the current HEAD and branch without contacting a remote.
+ *
+ * @param cwd - Repository root selected by the caller.
+ * @returns The checkout state, with `branch: "detached"` for a detached HEAD.
+ * @throws If HEAD has no commit yet. Use workspace status for an unborn branch.
+ */
 export async function getRepositoryInfo(cwd: string): Promise<RepositoryInfo> {
   const [head, branch, remoteDefault] = await Promise.all([
     gitRequired(cwd, ["rev-parse", "--verify", "HEAD"]),
@@ -49,6 +56,11 @@ export async function getRepositoryInfo(cwd: string): Promise<RepositoryInfo> {
   };
 }
 
+/**
+ * List local branches and tags that point to commits. Tree and blob tags are omitted.
+ * @param cwd - Repository root.
+ * @returns Local names and commit IDs. Annotated commit tags are peeled.
+ */
 export async function listRepositoryRefs(
   cwd: string,
 ): Promise<RepositoryRef[]> {
@@ -73,6 +85,15 @@ export async function listRepositoryRefs(
     });
 }
 
+/**
+ * List one directory in a commit, without descending into subdirectories.
+ *
+ * @param cwd - Repository root.
+ * @param ref - Commit ID or ref to resolve.
+ * @param path - Repository-relative directory; the empty string selects the root.
+ * @returns Up to 2,000 entries, with directories first. There is no continuation
+ * token or completeness flag. A full result may omit other entries.
+ */
 export async function listRepositoryTree(
   cwd: string,
   ref = "HEAD",
@@ -112,6 +133,25 @@ export async function listRepositoryTree(
     );
 }
 
+/**
+ * Read a blob at a single commit. Edits in the index or working tree are ignored.
+ *
+ * @param cwd - Repository root.
+ * @param path - Repository-relative Git path, using forward slashes.
+ * @param ref - Commit ID or ref. Pass a previous result's `ref` to repeat the read.
+ * @returns A preview of at most 512 KiB with the resolved commit and blob IDs.
+ * Check `binary` and `truncated` before using the content as a complete text file.
+ * @throws If the path is invalid, Git cannot resolve the commit or read the blob,
+ * or a command exceeds its deadline. Missing objects are not fetched implicitly.
+ *
+ * @example
+ * ```ts
+ * import { getRepositoryFile } from "@jpahd/repository-core";
+ *
+ * const file = await getRepositoryFile(process.cwd(), "README.md");
+ * if (!file.binary && !file.truncated) console.log(file.content);
+ * ```
+ */
 export async function getRepositoryFile(
   cwd: string,
   path: string,
@@ -142,6 +182,16 @@ export async function getRepositoryFile(
   };
 }
 
+/**
+ * Read a page of history in Git date order.
+ *
+ * @param cwd - Repository root.
+ * @param options - Use `{}` for HEAD. Supply a full commit ID as `ref` to keep
+ * pages stable, and optionally a literal `path`. The default limit is 50 (1–200)
+ * and the default offset is zero (0–100,000).
+ * @returns The requested rows and whether another row was found.
+ * @throws For shallow history, oversized metadata or invalid log encoding.
+ */
 export async function listRepositoryCommits(
   cwd: string,
   options: { ref?: string; path?: string; limit?: number; offset?: number },
@@ -170,6 +220,15 @@ export async function listRepositoryCommits(
   return { commits: commits.slice(0, limit), hasMore: commits.length > limit };
 }
 
+/**
+ * Produce patch text between two commits, optionally for a single literal path.
+ *
+ * @param cwd - Repository root.
+ * @param options - `toRef` defaults to HEAD. Omit `fromRef` for the first parent
+ * or, for a verified root commit, the empty tree.
+ * @returns Up to 2 MiB of patch text, possibly including Git binary patches.
+ * @throws For shallow history, unavailable parents or invalid UTF-8.
+ */
 export async function getRepositoryDiff(
   cwd: string,
   options: { fromRef?: string; toRef?: string; path?: string },
@@ -202,6 +261,15 @@ export async function getRepositoryDiff(
   return { rawDiff, truncated };
 }
 
+/**
+ * Compare two committed trees with rename detection. For patch text use
+ * {@link getRepositoryDiff} instead.
+ *
+ * @param cwd - Repository root.
+ * @param baseRef - Starting commit or ref.
+ * @param headRef - Destination commit or ref.
+ * @returns Both resolved commit IDs and statistics for up to 2,000 changed files.
+ */
 export async function compareRepositoryRefs(
   cwd: string,
   baseRef: string,
@@ -241,6 +309,15 @@ export async function compareRepositoryRefs(
   return { baseRef: base, headRef: head, files, additions, deletions };
 }
 
+/**
+ * Attribute each line of a committed file to the commit that last changed it.
+ *
+ * @param cwd - Repository root.
+ * @param path - Repository-relative file path.
+ * @param ref - Revision containing the file. The working tree is never used.
+ * @returns One attribution per line, in file order.
+ * @throws If the repository is shallow or Git cannot read the requested file.
+ */
 export async function getRepositoryBlame(
   cwd: string,
   path: string,
@@ -254,7 +331,15 @@ export async function getRepositoryBlame(
   return parseRepositoryBlame(result.stdout);
 }
 
-/** Discover regular Markdown blobs in a single pinned commit, never the worktree. */
+/**
+ * Find regular `.md` and `.mdx` blobs in one commit, ignoring live edits.
+ *
+ * @param cwd - Repository root.
+ * @param ref - Commit ID or ref to resolve.
+ * @returns Metadata from the first 250 candidates. Non-text previews are omitted.
+ * @throws If a required object cannot be read. An unreadable object is not
+ * treated as an absent document.
+ */
 export async function listKnowledgeDocuments(
   cwd: string,
   ref = "HEAD",
@@ -283,7 +368,11 @@ function decodeBlobPreview(bytes: Uint8Array, truncated = bytes.byteLength > MAX
   return decodeTextPreview(bytes.subarray(0, MAX_FILE_BYTES), truncated);
 }
 
-/** Shared presentation metadata; authority and mutable reads remain host-owned. */
+/**
+ * Extract the first level-one Markdown heading and a 240-character excerpt.
+ * The path is the fallback title. The caller supplies the blob ID and modified
+ * flag; this function does not verify the text against Git.
+ */
 export function describeKnowledgeDocument(path: string, content: string, objectId: string, modified: boolean): KnowledgeDocument {
   const title = content.match(/^#\s+(.+)$/m)?.[1]?.trim() || path;
   const body = content.replace(/^#\s+.+$/m, "").replace(/\s+/g, " ").trim();
@@ -339,6 +428,7 @@ function parseNumstat(
   return result;
 }
 
+/** Parse the text output of `git blame --line-porcelain` into line attributions. */
 export function parseRepositoryBlame(raw: string): RepositoryBlameLine[] {
   const lines = raw.split("\n");
   const metadata = new Map<
@@ -401,6 +491,12 @@ function statusName(code: string): RepositoryChangedFile["status"] {
   }
 }
 
+/**
+ * Strip a leading `./` from a Git object path. Backslashes remain literal.
+ * @param path - A repository-relative path, not a filesystem access grant.
+ * @param allowEmpty - Permit an empty path to designate the tree root.
+ * @throws For absolute paths, NUL, parent components or a disallowed empty path.
+ */
 export function repositoryPath(path: string, allowEmpty = false): string {
   // Git object paths are POSIX names, not host filesystem paths. A literal
   // backslash must never silently retarget an immutable read to another blob.

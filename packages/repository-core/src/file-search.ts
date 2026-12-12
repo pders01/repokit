@@ -7,7 +7,20 @@ const MAX_RESULTS = 100;
 const MAX_LISTING_BYTES = 2 * 1024 * 1024;
 const MAX_SCANNED_ENTRIES = 50_000;
 
-/** Search regular files in one immutable commit, without consulting the worktree. */
+/**
+ * Rank regular file paths in one commit without searching their contents.
+ *
+ * Exact matches rank ahead of prefixes, substrings and subsequences.
+ * An empty query lists eligible paths in case-insensitive order. Symlinks,
+ * submodules, invalid UTF-8 names and paths with backslashes are skipped.
+ *
+ * @param cwd - Repository root.
+ * @param query - Case-insensitive path query of at most 128 UTF-16 code units.
+ * @param ref - Commit ID or ref. Defaults to HEAD.
+ * @returns Up to 100 matches and the commit ID to use for follow-up reads.
+ * A scan can be incomplete even if no matches were returned.
+ * @throws For invalid queries (including NUL), unresolved refs or failed Git commands.
+ */
 export async function searchRepositoryFiles(
   cwd: string,
   query: string,
