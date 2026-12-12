@@ -1,13 +1,41 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
-import starlightTypeDoc, { createStarlightTypeDocPlugin, typeDocSidebarGroup } from "starlight-typedoc";
+import { createStarlightTypeDocPlugin } from "starlight-typedoc";
 
-const core = "../../packages/repository-core";
-const annotations = "../../packages/source-annotations";
-const context = "../../packages/context-records";
-const [annotationTypeDoc, annotationSidebar] = createStarlightTypeDocPlugin();
-const [contextTypeDoc, contextSidebar] = createStarlightTypeDocPlugin();
-const typeDoc = { disableSources: true, entryFileName: "overview.md" };
+const references = [
+  {
+    name: "repository-core",
+    label: "Repository API",
+    output: "api",
+    entries: ["index", "workspace", "git", "bounded-stream", "repository-log", "text-preview"],
+  },
+  {
+    name: "source-annotations",
+    label: "Annotations API",
+    entries: ["contracts", "index", "cli"],
+  },
+  {
+    name: "context-records",
+    label: "Context records API",
+    entries: ["inputs", "context-sources", "context-policy", "context-aggregation", "context-prompt", "index"],
+  },
+  {
+    name: "commits-core",
+    label: "Commits reader API",
+    entries: ["contracts", "reader-state", "index"],
+  },
+].map(({ name, label, entries, output = `${name}/api` }) => {
+  const [typeDoc, sidebar] = createStarlightTypeDocPlugin();
+  const root = `../../packages/${name}`;
+  const plugin = typeDoc({
+    output,
+    entryPoints: entries.map((entry) => `${root}/src/${entry}.ts`),
+    tsconfig: `${root}/tsconfig.json`,
+    sidebar: { label, collapsed: true },
+    typeDoc: { disableSources: true, entryFileName: "overview.md" },
+  });
+  return { plugin, sidebar };
+});
 
 export default defineConfig({
   server: { host: "127.0.0.1", port: 4173 },
@@ -19,35 +47,10 @@ export default defineConfig({
         { label: "Reading a repository", link: "/" },
         { label: "Annotating source", link: "/source-annotations/" },
         { label: "Building context from approved records", link: "/context-records/" },
-        typeDocSidebarGroup,
-        annotationSidebar,
-        contextSidebar,
+        { label: "Reading commit history", link: "/commits-core/" },
+        ...references.map(({ sidebar }) => sidebar),
       ],
-      plugins: [
-        starlightTypeDoc({
-          entryPoints: ["index", "workspace", "git", "bounded-stream", "repository-log", "text-preview"]
-            .map((name) => `${core}/src/${name}.ts`),
-          tsconfig: `${core}/tsconfig.json`,
-          sidebar: { label: "Repository API" },
-          typeDoc,
-        }),
-        annotationTypeDoc({
-          output: "source-annotations/api",
-          entryPoints: ["contracts", "index", "cli"].map((name) => `${annotations}/src/${name}.ts`),
-          tsconfig: `${annotations}/tsconfig.json`,
-          sidebar: { label: "Annotations API" },
-          typeDoc,
-        }),
-        contextTypeDoc({
-          output: "context-records/api",
-          entryPoints: [
-            "inputs", "context-sources", "context-policy", "context-aggregation", "context-prompt", "index",
-          ].map((name) => `${context}/src/${name}.ts`),
-          tsconfig: `${context}/tsconfig.json`,
-          sidebar: { label: "Context records API" },
-          typeDoc,
-        }),
-      ],
+      plugins: references.map(({ plugin }) => plugin),
     }),
   ],
 });

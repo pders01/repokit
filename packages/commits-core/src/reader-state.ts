@@ -1,23 +1,38 @@
+/**
+ * Import from `@jpahd/commits-core/state` to coordinate history, pagination and
+ * selected commit detail independently of the view layer.
+ *
+ * @module state
+ */
 import {
   fullCommit, readingLocation, READER_LIMITS, RepositoryReadError,
   type ChangedFile, type CommitEntry, type CommitDiff, type CommitsLocation, type CommitsProvider,
   type ReadResult, type ReadingRef, type ReadingScope, type Revision,
 } from "./contracts.js";
 
+/** A frozen view of one reader. History and detail can be loading or fail independently. */
 export interface ReaderSnapshot {
   readonly scope?: ReadingScope;
+  /** Effective host location, including any accepted provider default. */
   readonly location?: CommitsLocation;
+  /** Accepted history pin. It can be present before the first page succeeds. */
   readonly revision?: Revision;
   readonly refs: readonly ReadingRef[];
   readonly commits: readonly CommitEntry[];
+  /** Exact metadata can arrive before the patch and remain visible if the patch fails. */
   readonly selected?: CommitEntry;
   readonly diff?: CommitDiff;
   readonly loading: boolean;
   readonly detailLoading: boolean;
+  /** Whether another page may be requested within the reader's limits. */
   readonly hasMore: boolean;
+  /** Nonempty when a local limit, not the end of history, stopped pagination. */
   readonly limitNotice: string;
+  /** Safe history error message, empty if no history failure is reported. */
   readonly error: string;
+  /** Safe failure message for the selected commit or its diff. */
   readonly detailError: string;
+  /** This provider is incompatible. Route changes and reconnecting do not clear the block. */
   readonly reloadRequired: boolean;
 }
 interface Operation {
@@ -104,8 +119,13 @@ function failure(error: unknown): string {
   return "Unable to read this repository. Check access and availability, then Retry.";
 }
 
-/** Instance-local finite reads. No router, DOM, sessions, shared cache, or retries. */
+/**
+ * Manage a single reader's history and selection. Reads have finite local
+ * deadlines; late results from superseded operations cannot update the snapshot.
+ * There is no shared cache, automatic retry or navigation.
+ */
 export class CommitsReaderState {
+  /** Read the latest frozen value after each change notification. */
   snapshot: ReaderSnapshot = Object.freeze(empty());
   private provider?: CommitsProvider;
   private location?: CommitsLocation;
@@ -116,8 +136,14 @@ export class CommitsReaderState {
   private interrupted = false;
   private blocked = false;
 
+  /**
+   * @param changed - Called after a snapshot is published, including synchronously
+   * during configuration. It may reconfigure the reader.
+   * @param timeoutMs - Local wait per provider call, default 10 seconds.
+   */
   constructor(private readonly changed: () => void, private readonly timeoutMs: number = READER_LIMITS.requestMs) {}
 
+  /** Compare provider identity, not just repository or scope labels. */
   isBoundTo(provider: CommitsProvider | undefined): boolean { return this.provider === provider; }
 
   private publish(patch: Partial<ReaderSnapshot>, cancelPrevious?: () => void): void {
@@ -134,13 +160,24 @@ export class CommitsReaderState {
     this.history = this.detail = undefined;
     return () => { history?.controller.abort(); detail?.controller.abort(); };
   }
+  /** Stop outstanding reads and ignore their results. Local abort does not guarantee remote cancellation. */
   detach(): void {
     this.interrupted = this.snapshot.loading || this.snapshot.detailLoading;
     this.attached = false;
     this.takeOperations()();
   }
+  /** Re-enable reads after detaching. Call configure afterwards to restart interrupted work. */
   attach(): void { this.attached = true; }
 
+
+  /**
+   * Bind a provider and location, publishing snapshots rather than returning
+   * a completion promise. Changing only the selected commit preserves history.
+   *
+   * @param provider - The host's provider, or undefined to unbind it.
+   * @param input - History and optional selection. Pass undefined to retain
+   * this binding's location or ask a new provider for its default.
+   */
   configure(provider: CommitsProvider | undefined, input: CommitsLocation | undefined): void {
     let location: CommitsLocation | undefined;
     let scope: ReadingScope | undefined;
@@ -317,6 +354,11 @@ export class CommitsReaderState {
     return { commits, hasMore };
   }
 
+  /**
+   * Append a page from the accepted commit. Does nothing while history is
+   * loading or pagination is unavailable. Check snapshot.error and limitNotice
+   * after the call; a local stop does not prove history is exhausted.
+   */
   async more(): Promise<void> {
     const { revision, commits, hasMore, loading } = this.snapshot;
     if (!this.provider || !revision || !hasMore || loading || !this.attached || this.snapshot.reloadRequired) return;
@@ -371,9 +413,11 @@ export class CommitsReaderState {
     }
   }
 
-  /** Explicit retries only. Refresh alone intentionally discards the saved anchor. */
+  /** Restart history from the first page, preserving an accepted default and pin. */
   retry(): void { void this.load(); }
+  /** Reload the selected commit and its first-parent diff without restarting the list. */
   retryDetail(): void { void this.loadDetail(); }
+  /** Discard the saved anchor and pin, then resolve the current ref again. */
   refresh(): void {
     if (!this.location || !this.provider || this.blocked) return;
     this.location = readingLocation({ ...this.location, anchor: undefined });
