@@ -39,10 +39,10 @@ interface PathChange {
 }
 
 /**
- * The fingerprint is deliberately only a text anchor. `trim-line-end` removes
- * trailing spaces and tabs from each selected line; it does not remove
- * indentation or whitespace inside a line. This makes no semantic-validity
- * guarantee about the source.
+ * Identify the local repository shared by linked worktrees.
+ * @param cwd - Directory inside the selected repository.
+ * @returns The canonical absolute path of Git's common directory. This is
+ * machine-local information, not the portable repository UUID.
  */
 export async function gitRepositoryKey(cwd: string): Promise<string> {
   const workingDirectory = await realpath(cwd);
@@ -50,7 +50,13 @@ export async function gitRepositoryKey(cwd: string): Promise<string> {
   return await realpath(resolve(workingDirectory, repositoryPathRecord(result)));
 }
 
-/** Resolve a symbolic ref once. WORKTREE is the only ephemeral ref. */
+/**
+ * Resolve a ref once for subsequent reads.
+ * @param cwd - Directory inside the selected repository.
+ * @param ref - Commit ID or symbolic ref. Defaults to HEAD.
+ * @returns A full commit ID, or the literal `WORKTREE` for live placement only.
+ * @throws If the ref is invalid or Git cannot resolve it to a commit.
+ */
 export async function resolveAnnotationRef(cwd: string, ref?: string): Promise<string> {
   if (ref === "WORKTREE") return "WORKTREE";
   const requestedRef = ref ?? "HEAD";
@@ -69,6 +75,15 @@ export async function resolveAnnotationRef(cwd: string, ref?: string): Promise<s
   return value;
 }
 
+/**
+ * Capture an immutable line selection without writing an annotation.
+ * @param cwd - Repository containing the selected commit and blob.
+ * @param input - Committed ref, repository-relative path, one-based inclusive
+ * range and optional matching policy. Pass a full commit ID to pin the read.
+ * @returns The original path, IDs, quote, context and text fingerprint.
+ * @throws For WORKTREE, a non-regular file, an invalid range or a blob that
+ * is not complete UTF-8 text within 512 KiB.
+ */
 export async function createGitTarget(
   cwd: string,
   input: Pick<AnnotationCreate, "ref" | "path" | "startLine" | "endLine" | "whitespace">,
@@ -109,6 +124,16 @@ export async function createGitTarget(
   };
 }
 
+/**
+ * Build a placement function for a single view of a repository.
+ * @param cwd - Selected repository or linked worktree.
+ * @param ref - Commit or ref to resolve once, or `WORKTREE` for local edits.
+ * Live comparisons require trusted Git configuration and filters.
+ * @returns A function that checks each original anchor and projects its range.
+ * It reports ambiguity as `unplaced`, never rewriting the target. The resolver
+ * caches reads: create another for a new view, especially after worktree edits.
+ * A live view is not an atomic snapshot.
+ */
 export async function createGitResolver(
   cwd: string,
   ref: string,

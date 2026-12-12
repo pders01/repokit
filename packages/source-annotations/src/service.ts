@@ -61,6 +61,20 @@ type StoredDocument = {
   annotations: SourceAnnotation[];
 };
 
+/**
+ * Store private annotations separately from the checkout. The canonical Git
+ * common directory selects the local namespace, so linked worktrees share notes.
+ * The caller must authorize the repository and decide who may read or write.
+ *
+ * Each service serializes list, create, export and import operations. At most
+ * eight can be running or waiting, with a ten-second queue limit. Operations
+ * manage their own Git budgets (20 seconds and 4,096 commands); do not wrap
+ * them in `withGitBudget`. A budget refusal precedes publication.
+ *
+ * Writes use an exclusive lock and atomic rename. If an error reports that
+ * changes were published, re-read before doing anything else. A cleanup error
+ * does not roll back the write.
+ */
 export class AnnotationService {
   private base: string;
   private baseCanonicalized = false;
@@ -69,6 +83,13 @@ export class AnnotationService {
   private expensiveTail: Promise<void> = Promise.resolve();
   private expensivePending = 0;
 
+  /**
+   * Choose the storage root without opening or creating it.
+   * @param configuredBase - Private directory outside Git checkouts and .git
+   * directories. If omitted or blank, use `PI_WEBUI_ANNOTATIONS_DIR`, then
+   * `~/.local/share/pi-webui/annotations`. Existing store directories must
+   * have mode 0700 and files 0600.
+   */
   constructor(configuredBase?: string) {
     const requested = configuredBase?.trim() || process.env.PI_WEBUI_ANNOTATIONS_DIR?.trim()
       || resolve(homedir(), ".local/share/pi-webui/annotations");
@@ -79,6 +100,16 @@ export class AnnotationService {
     this.base = resolve(requested);
   }
 
+  /**
+   * Compute placements without changing the saved notes or creating a store.
+   * @param cwd - Repository or linked worktree selected by the host.
+   * @param query - Defaults to open notes at HEAD. Use `includeResolved: true`
+   * when checking whether a note was resolved or deleted.
+   * @returns Stored targets with separate placements at one resolved ref.
+   * A missing or ambiguous anchor can produce an unplaced item.
+   * @throws If the requested ref cannot be resolved, storage cannot be read
+   * safely or the work budget expires. Budget exhaustion is not a partial list.
+   */
   async list(cwd: string, query: AnnotationQuery = {}): Promise<AnnotationList> {
     assertQuery(query);
     return this.withExpensiveGuard(() => withGitBudget(async () => {
@@ -104,6 +135,17 @@ export class AnnotationService {
     }));
   }
 
+  /**
+   * Attach a note to committed source, not to the current contents of a live file.
+   * @param cwd - Repository containing the original Git objects.
+   * @param input - Use the full commit ID from the source read and a one-based,
+   * inclusive range. The default category is `explanation`.
+   * @param author - Attribution chosen by the host, not proof of identity.
+   * @returns An open note at revision 1 with its original quote and fingerprint.
+   * @throws For WORKTREE, an invalid range, a non-text or oversized source,
+   * or a storage limit violation. The store holds at most 1,000 records
+   * and the complete document must fit in 16 MiB.
+   */
   async create(cwd: string, input: AnnotationCreate, author: AnnotationAuthor): Promise<SourceAnnotation> {
     assertCreate(input);
     assertAuthor(author);
@@ -145,6 +187,15 @@ export class AnnotationService {
     });
   }
 
+  /**
+   * Edit the note without moving its anchor. Set state to `resolved` to
+   * hide it from default lists without deleting it.
+   * @param cwd - Repository whose namespace holds the note.
+   * @param input - ID, expected revision and at least one changed field.
+   * @returns The saved note with its revision incremented by one.
+   * @throws If the note is missing or its revision changed. Re-read and
+   * compare with the pending edit instead of retrying with a newer number.
+   */
   async update(cwd: string, input: AnnotationUpdate): Promise<SourceAnnotation> {
     assertUpdate(input);
     const id = normalizeId(input.id);
@@ -171,6 +222,14 @@ export class AnnotationService {
     });
   }
 
+  /**
+   * Permanently remove a note from this store. Resolving a note is reversible;
+   * deletion is not.
+   * @param cwd - Repository whose namespace holds the note.
+   * @param id - Annotation UUID.
+   * @param expectedRevision - Revision observed when deciding to delete.
+   * @throws If the note is missing or the stored revision differs.
+   */
   async delete(cwd: string, id: string, expectedRevision: number): Promise<{ deleted: true }> {
     assertId(id);
     assertRevision(expectedRevision);
@@ -188,6 +247,13 @@ export class AnnotationService {
     });
   }
 
+  /**
+   * Read all notes, including resolved ones, without computing placements.
+   * @param cwd - Repository to export.
+   * @returns A private schema-1 document. Before the first write, each call
+   * returns an empty export with a fresh UUID without initializing storage.
+   * @throws If the document exceeds 16 MiB or storage is unsafe or malformed.
+   */
   async export(cwd: string): Promise<AnnotationExport> {
     return this.withExpensiveGuard(() => withGitBudget(async () => {
       const context = await this.context(cwd);
@@ -205,6 +271,16 @@ export class AnnotationService {
     }));
   }
 
+  /**
+   * Verify original anchors against local Git objects before taking the write
+   * lock. Imported records keep their annotation IDs but adopt the receiving
+   * store's repository UUID.
+   * @param cwd - Destination repository containing the original commits and blobs.
+   * @param document - Plain JSON data in the format returned by {@link AnnotationService.export}.
+   * @returns Counts of added records and identical records skipped.
+   * @throws For invalid data, duplicate input IDs, conflicting existing IDs,
+   * unverifiable anchors or exceeded limits. Import does not merge edits.
+   */
   async import(cwd: string, document: unknown): Promise<{ imported: number; skipped: number }> {
     // Check admission before the bounded, synchronous snapshot. Like the other
     // operations, import takes its queue slot before its first await.

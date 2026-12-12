@@ -1,3 +1,9 @@
+/**
+ * Import from `@jpahd/source-annotations/cli` to parse options or run the
+ * JSON command line. Importing the module does not execute a command.
+ *
+ * @module
+ */
 import type {
   AnnotationAuthor,
   AnnotationCategory,
@@ -17,22 +23,42 @@ type AnnotationCommand = (typeof COMMANDS)[number];
 type AnnotationService = Pick<ServerAnnotationService, "list" | "create" | "update" | "delete" | "export" | "import">;
 type AnnotationServiceConstructor = new (configuredBase?: string) => AnnotationService;
 
+/** Parsed flags. Mutation data is read separately from standard input. */
 export interface AnnotationCliOptions {
+  /** Repository selected by --cwd or the supplied default. */
   cwd: string;
+  /** Private storage override, separate from the checkout. */
   dataDir?: string;
+  /** One of list, create, update, delete, export or import. Help needs no command. */
   command?: AnnotationCommand;
+  /** Print usage without opening storage. */
   help: boolean;
+  /** Listing revision. Defaults to HEAD; WORKTREE requests live placement. */
   ref?: string;
+  /** Restrict the list to a repository-relative path. */
   path?: string;
+  /** Show resolved notes as well as open ones. */
   includeResolved?: boolean;
+  /** Override the annotation ID in update or delete input. */
   id?: string;
+  /** Override the expected revision in update or delete input. */
   expectedRevision?: number;
+  /** Attribution for creation. Without author data the CLI uses agent and local-agent. */
   authorKind?: AnnotationAuthor["kind"];
   authorName?: string;
   sessionId?: string;
   model?: string;
 }
 
+/**
+ * Parse arguments without reading stdin or opening a store.
+ * @param args - Arguments after the executable name. Put command-specific
+ * flags after the command, for example `["list", "--ref", "HEAD"]`.
+ * @param defaultCwd - Repository directory to use when --cwd is absent.
+ * @returns Parsed options. The command can be absent; {@link main} requires
+ * one unless help was requested.
+ * @throws For unknown commands, missing option values or misplaced flags.
+ */
 export function parseAnnotationArgs(args: string[], defaultCwd = process.cwd()): AnnotationCliOptions {
   let cwd = defaultCwd;
   let dataDir: string | undefined;
@@ -130,6 +156,15 @@ export function parseAnnotationArgs(args: string[], defaultCwd = process.cwd()):
   return { cwd, ...(dataDir === undefined ? {} : { dataDir }), ...(command ? { command } : {}), help, ...options };
 }
 
+/**
+ * Execute a command and write one JSON result to stdout. Help prints plain
+ * text without accessing storage. Mutations read one JSON object from stdin
+ * (1 MiB maximum, or 17 MiB for import including formatting).
+ * @param args - Command arguments, excluding Node and the script name.
+ * @param usage - Executable name shown in help.
+ * @throws On invalid arguments, malformed input or service failure. Use
+ * {@link runAnnotationCli} to report errors as JSON instead.
+ */
 export async function main(args = process.argv.slice(2), usage = "source-annotations"): Promise<void> {
   const options = parseAnnotationArgs(args);
   if (options.help) {
@@ -313,7 +348,12 @@ function printHelp(usage: string): void {
   process.stdout.write(`Usage: ${usage} [global options] <command> [options]\n\nCommands:\n  list       List annotations and derived placements\n  create     Create an annotation from JSON stdin\n  update     Update an annotation from JSON stdin\n  delete     Delete an annotation after an optimistic revision check\n  export     Write a portable export document to stdout\n  import     Import a portable export document from JSON stdin\n\nGlobal options:\n  --cwd <path>       Repository/worktree (default: current directory)\n  --data-dir <path>  Private annotation store (otherwise PI_WEBUI_ANNOTATIONS_DIR)\n  -h, --help         Show this help\n\nList options:\n  --ref <ref>        Git ref, HEAD by default; WORKTREE is ephemeral\n  --path <path>      Restrict results to a repository-relative path\n  --include-resolved Include resolved annotations\n\nCreate author options:\n  --author-kind <kind>  human or agent (default: agent)\n  --author-name <name>  Attribution (default: local-agent)\n  --session-id <id>     Optional self-reported session label\n  --model <model>       Optional self-reported model label\n\nUpdate/delete options:\n  --id <id>                 Override id from stdin\n  --expected-revision <n>  Override expectedRevision from stdin\n\nMutation input is one JSON object on stdin. Export stdout can be redirected to a file;\nimport reads that file with shell redirection. Output is machine-readable JSON only.\n`);
 }
 
-/** Entrypoint shared by the Node bin and host wrappers; importing has no effects. */
+/**
+ * Run {@link main} with the installed command's error handling. On failure,
+ * write a JSON error to stderr and set `process.exitCode` to 1 without exiting.
+ * @param args - Command arguments, excluding Node and the script name.
+ * @param usage - Executable name shown in help.
+ */
 export async function runAnnotationCli(args = process.argv.slice(2), usage = "source-annotations"): Promise<void> {
   try {
     await main(args, usage);
