@@ -9,6 +9,8 @@
   "packageManager": "npm@10.9.9",
   "workspaces": ["packages/*"],
   "scripts": {
+    "docs": "npm --prefix docs/site run dev --",
+    "docs:build": "npm --prefix docs/site run build",
     "build": "node scripts/packages.mjs build",
     "check": "node scripts/packages.mjs check",
     "test": "node scripts/packages.mjs test",
