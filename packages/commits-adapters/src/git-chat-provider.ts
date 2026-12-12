@@ -1,3 +1,9 @@
+/**
+ * Import from `@jpahd/commits-adapters/git-chat` to bind a Commits provider to
+ * one repository on a git-chat connection. There is no package root entry.
+ *
+ * @module git-chat
+ */
 import { createClient, type Transport } from "@connectrpc/connect";
 import { RepoService } from "@jpahd/git-chat-protocol/repo";
 import type { CommitsProvider, ReadingRef, ReadingScope } from "@jpahd/commits-core/contracts";
@@ -7,16 +13,34 @@ import {
   objectId, opaqueKey, pageValue, patchText, readingRef, readOperation, readTimeout, requestedRef, resultValue,
 } from "./common.js";
 
+/** Host-selected repository, scope and connection for a single provider binding. */
 export interface GitChatCommitsOptions {
   /** Host-owned authenticated endpoint/transport; never chosen from a catalog row. */
   readonly transport: Transport;
+  /** Repository identifier sent to RepoService. Not a local path or a scope key. */
   readonly repoId: string;
+  /** Local identity echoed by every read. Replace the binding if authority changes. */
   readonly scope: ReadingScope;
+  /** Ref returned by describe without a server lookup. */
   readonly initialRef: string;
+  /** Per-operation timeout in milliseconds, 1–10,000. Default 10,000. */
   readonly timeoutMs?: number;
 }
 
-/** Only RepoService reads. No AuthService, ChatService, configuration, or implicit repo choice. */
+/**
+ * Bind the reader's six operations to the three RepoService methods in
+ * {@link gitChatReadMethods}. No RPC is sent during construction.
+ *
+ * Resolution and exact metadata use one-row, unfiltered history requests.
+ * Page requests use the resolved commit ID. A diff verifies the requested
+ * commit and its first parent before accepting the response.
+ *
+ * @param options - Approved transport, repository ID, local scope and default ref.
+ * @returns A frozen provider. Its patches report partial when changed-file
+ * rows signal truncation and unknown otherwise, never inferred completeness.
+ * @throws For an invalid binding. Individual reads can reject unsupported
+ * paths, ambiguous legacy ref names or inconsistent response identities.
+ */
 export function createGitChatCommitsProvider(options: GitChatCommitsOptions): CommitsProvider {
   if (!options?.transport || typeof options.transport.unary !== "function" || typeof options.transport.stream !== "function") invalidRead();
   const scope = captureScope(options.scope);
@@ -124,5 +148,5 @@ export function createGitChatCommitsProvider(options: GitChatCommitsOptions): Co
   } satisfies CommitsProvider);
 }
 
-// Referenced only by descriptor conformance tests; never imported into the shared reader.
+/** RepoService methods used by the provider: ListBranches, ListCommits and GetDiff. */
 export const gitChatReadMethods = Object.freeze(["ListBranches", "ListCommits", "GetDiff"] as const);

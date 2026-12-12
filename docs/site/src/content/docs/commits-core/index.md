@@ -8,6 +8,8 @@ or skip a commit. [`CommitsReaderState`](/commits-core/api/state/classes/commits
 resolves the ref once. Each page then uses the same full commit ID until the
 host requests a different history or explicitly refreshes it.
 
+For a provider backed by RPC, see [Connecting a reader to git-chat](/commits-adapters/).
+
 The host supplies a [provider](/commits-core/api/contracts/interfaces/commitsprovider/)
 and a [location](/commits-core/api/contracts/interfaces/commitslocation/).
 The reader publishes [snapshots](/commits-core/api/state/interfaces/readersnapshot/);

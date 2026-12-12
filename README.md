@@ -80,9 +80,10 @@ by TypeDoc from the packages' public entry points:
 - [Annotating source](docs/site/src/content/docs/source-annotations/index.md)
 - [Building context from approved records](docs/site/src/content/docs/context-records/index.md)
 - [Reading commit history](docs/site/src/content/docs/commits-core/index.md)
+- [Connecting a reader to git-chat](docs/site/src/content/docs/commits-adapters/index.md)
 
-Use Node 22.23.4+ and build the workspace after the root install so the
-annotation service can resolve the compiled `@jpahd/repository-core/git` entry:
+Use Node 22.23.4+ and build the workspace after the root install so TypeDoc
+can resolve compiled dependencies between packages:
 
 ```sh
 npm run build

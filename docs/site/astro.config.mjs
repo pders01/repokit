@@ -24,6 +24,11 @@ const references = [
     label: "Commits reader API",
     entries: ["contracts", "reader-state", "index"],
   },
+  {
+    name: "commits-adapters",
+    label: "Commits adapters API",
+    entries: ["common", "git-chat-provider", "git-chat-transport"],
+  },
 ].map(({ name, label, entries, output = `${name}/api` }) => {
   const [typeDoc, sidebar] = createStarlightTypeDocPlugin();
   const root = `../../packages/${name}`;
@@ -48,6 +53,7 @@ export default defineConfig({
         { label: "Annotating source", link: "/source-annotations/" },
         { label: "Building context from approved records", link: "/context-records/" },
         { label: "Reading commit history", link: "/commits-core/" },
+        { label: "Connecting a reader to git-chat", link: "/commits-adapters/" },
         ...references.map(({ sidebar }) => sidebar),
       ],
       plugins: references.map(({ plugin }) => plugin),

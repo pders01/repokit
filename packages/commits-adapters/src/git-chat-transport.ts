@@ -1,20 +1,43 @@
+/**
+ * Import from `@jpahd/commits-adapters/git-chat-transport` to supply a
+ * restricted Connect-web transport to the git-chat Commits provider.
+ *
+ * @module git-chat-transport
+ */
 import { createConnectTransport } from "@connectrpc/connect-web";
 import type { Transport } from "@connectrpc/connect";
 import { invalidRead, ReadingAdapterError, readOperation, readTimeout } from "./common.js";
 
+/** Maximum bytes retained per response before Connect decodes JSON: 8 MiB. */
 export const GIT_CHAT_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_EMPTY_CHUNKS = 64;
 const READS_PER_TURN = 256;
+
+/** Host-supplied fetch function. Honor the supplied signal and redirect policy when adding authentication. */
 export type ReadingFetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
+
+/** Connection details chosen by the host rather than derived from repository data. */
 export interface GitChatReadingTransportOptions {
   /** Explicit host-approved same-origin proxy/API base; never includes credentials. */
   readonly baseUrl: string;
   /** Host owns authentication/cookie policy. This helper does not claim a session. */
   readonly fetch: ReadingFetch;
+  /** Milliseconds allowed for a fetch including body consumption, 1–10,000. Default 10,000. */
   readonly timeoutMs?: number;
 }
 
-/** Connect-web has no unary response-size option: bound the bytes before its JSON decoder. */
+/**
+ * Create a Connect JSON transport that permits POST requests only to
+ * ListBranches, ListCommits and GetDiff under the configured base URL.
+ * Requests disallow redirects. The host chooses the trusted origin and
+ * authenticates requests; URL validation alone does not establish trust.
+ *
+ * @param options - Absolute HTTP(S) base URL, injected fetch and optional deadline.
+ * @returns A transport that bounds response bytes before decoding. It
+ * cancels oversized bodies and refuses more than 64 consecutive empty chunks.
+ * @throws For invalid settings, including credentials, query or fragment
+ * in the URL. No request is made during construction.
+ */
 export function createGitChatReadingTransport(options: GitChatReadingTransportOptions): Transport {
   let base: URL;
   try { base = new URL(options.baseUrl); } catch { return invalidRead(); }
