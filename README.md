@@ -73,6 +73,11 @@ See [CLI, storage defaults and recovery](docs/annotations.md).
 
 ## Documentation
 
+After `npm run build`, run `node examples/repository-review.mjs` to follow a private
+note and a pinned citation across a branch move in a disposable repository.
+Run `node examples/commits-reader.mjs` to exercise git-chat pagination and
+patch state with an in-process wire fixture (no server or credentials required).
+
 - [Architecture](docs/architecture.md)
 - [Capabilities and compatibility](docs/compatibility.md)
 - [Annotation schema, CLI and storage](docs/annotations.md)

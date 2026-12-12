@@ -30,5 +30,8 @@ if (command === "check" || command === "verify") {
 if (command === "test" || command === "verify") {
   for (const entry of packages) script(entry, "test");
   run(process.execPath, ["--test", "tests/workspace.test.mjs"]);
+  for (const example of ["examples/repository-review.mjs", "examples/commits-reader.mjs"]) {
+    run(process.execPath, [example]);
+  }
 }
 if (command === "verify") run(process.execPath, ["scripts/test-extracted-packages.mjs"]);
