@@ -1,8 +1,11 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
-import starlightTypeDoc, { typeDocSidebarGroup } from "starlight-typedoc";
+import starlightTypeDoc, { createStarlightTypeDocPlugin, typeDocSidebarGroup } from "starlight-typedoc";
 
 const core = "../../packages/repository-core";
+const annotations = "../../packages/source-annotations";
+const [annotationTypeDoc, annotationSidebar] = createStarlightTypeDocPlugin();
+const typeDoc = { disableSources: true, entryFileName: "overview.md" };
 
 export default defineConfig({
   server: { host: "127.0.0.1", port: 4173 },
@@ -10,14 +13,26 @@ export default defineConfig({
     starlight({
       title: "Repokit",
       expressiveCode: { defaultProps: { wrap: true } },
-      sidebar: [{ label: "Reading a repository", link: "/" }, typeDocSidebarGroup],
+      sidebar: [
+        { label: "Reading a repository", link: "/" },
+        { label: "Annotating source", link: "/source-annotations/" },
+        typeDocSidebarGroup,
+        annotationSidebar,
+      ],
       plugins: [
         starlightTypeDoc({
           entryPoints: ["index", "workspace", "git", "bounded-stream", "repository-log", "text-preview"]
             .map((name) => `${core}/src/${name}.ts`),
           tsconfig: `${core}/tsconfig.json`,
-          sidebar: { label: "API reference" },
-          typeDoc: { disableSources: true, entryFileName: "overview.md" },
+          sidebar: { label: "Repository API" },
+          typeDoc,
+        }),
+        annotationTypeDoc({
+          output: "source-annotations/api",
+          entryPoints: ["contracts", "index", "cli"].map((name) => `${annotations}/src/${name}.ts`),
+          tsconfig: `${annotations}/tsconfig.json`,
+          sidebar: { label: "Annotations API" },
+          typeDoc,
         }),
       ],
     }),

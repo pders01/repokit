@@ -73,20 +73,23 @@ See [CLI, storage defaults and recovery](docs/annotations.md).
 
 ## Documentation
 
-The [Starlight site](docs/site/) covers `@jpahd/repository-core`. TypeDoc reads
-its public TypeScript entry points. After the root install, use Node 22.23.4+
-and install the site's separate dependencies:
+The [Starlight site](docs/site/) covers [reading a repository](docs/site/src/content/docs/index.md)
+and [annotating source](docs/site/src/content/docs/source-annotations/index.md).
+TypeDoc reads both packages' public entry points. Use Node 22.23.4+ and build
+the workspace after the root install so the annotation service can resolve
+the compiled `@jpahd/repository-core/git` entry:
 
 ```sh
+npm run build
 npm ci --prefix docs/site --ignore-scripts
 npm run docs        # http://127.0.0.1:4173/
 npm run docs:build  # static site and search index in docs/site/dist/
 npm --prefix docs/site run preview  # preview the build with search
 ```
 
-Edit the [guide](docs/site/src/content/docs/index.md) or API comments in
-`packages/repository-core/src/`. Restart the dev server after changing comments.
-The generated `docs/site/src/content/docs/api/` directory is replaced on each build.
+Edit guides in `docs/site/src/content/docs/` and API comments in each package's
+`src/` directory. Restart the dev server after changing comments. The generated
+`api/` directories are replaced on each build.
 
 After `npm run build`, run `node examples/repository-review.mjs` to follow a private
 note and a pinned citation across a branch move in a disposable repository.

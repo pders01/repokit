@@ -95,5 +95,7 @@ The caller chooses and authorizes the repository. Local Git configuration and
 filters must be trusted. Path checks and output limits do not isolate an
 untrusted checkout.
 
-See the [API reference](/api/overview/) for history, diffs, blame, and
-lower-level Git and stream functions.
+To attach a private note to the lines you read, see
+[Annotating source](/source-annotations/). The
+[repository API reference](/api/overview/) also covers history, diffs, blame,
+and lower-level Git and stream functions.
