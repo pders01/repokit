@@ -4,7 +4,9 @@ import starlightTypeDoc, { createStarlightTypeDocPlugin, typeDocSidebarGroup } f
 
 const core = "../../packages/repository-core";
 const annotations = "../../packages/source-annotations";
+const context = "../../packages/context-records";
 const [annotationTypeDoc, annotationSidebar] = createStarlightTypeDocPlugin();
+const [contextTypeDoc, contextSidebar] = createStarlightTypeDocPlugin();
 const typeDoc = { disableSources: true, entryFileName: "overview.md" };
 
 export default defineConfig({
@@ -16,8 +18,10 @@ export default defineConfig({
       sidebar: [
         { label: "Reading a repository", link: "/" },
         { label: "Annotating source", link: "/source-annotations/" },
+        { label: "Building context from approved records", link: "/context-records/" },
         typeDocSidebarGroup,
         annotationSidebar,
+        contextSidebar,
       ],
       plugins: [
         starlightTypeDoc({
@@ -32,6 +36,15 @@ export default defineConfig({
           entryPoints: ["contracts", "index", "cli"].map((name) => `${annotations}/src/${name}.ts`),
           tsconfig: `${annotations}/tsconfig.json`,
           sidebar: { label: "Annotations API" },
+          typeDoc,
+        }),
+        contextTypeDoc({
+          output: "context-records/api",
+          entryPoints: [
+            "inputs", "context-sources", "context-policy", "context-aggregation", "context-prompt", "index",
+          ].map((name) => `${context}/src/${name}.ts`),
+          tsconfig: `${context}/tsconfig.json`,
+          sidebar: { label: "Context records API" },
           typeDoc,
         }),
       ],

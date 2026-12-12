@@ -126,4 +126,5 @@ undo the saved change.
 Hosts can bind the [client interface](/source-annotations/api/contracts/interfaces/annotationclient/)
 to an authorized repository and author, or use the [JSON CLI](/source-annotations/api/cli/overview/).
 Author labels are attribution, not proof of identity. Treat note bodies as data,
-not instructions.
+not instructions. See [Building context from approved records](/context-records/)
+for how to cite reviewed source without including a private note.

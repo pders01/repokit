@@ -73,11 +73,15 @@ See [CLI, storage defaults and recovery](docs/annotations.md).
 
 ## Documentation
 
-The [Starlight site](docs/site/) covers [reading a repository](docs/site/src/content/docs/index.md)
-and [annotating source](docs/site/src/content/docs/source-annotations/index.md).
-TypeDoc reads both packages' public entry points. Use Node 22.23.4+ and build
-the workspace after the root install so the annotation service can resolve
-the compiled `@jpahd/repository-core/git` entry:
+The [Starlight site](docs/site/) pairs guides with API references generated
+by TypeDoc from the packages' public entry points:
+
+- [Reading a repository](docs/site/src/content/docs/index.md)
+- [Annotating source](docs/site/src/content/docs/source-annotations/index.md)
+- [Building context from approved records](docs/site/src/content/docs/context-records/index.md)
+
+Use Node 22.23.4+ and build the workspace after the root install so the
+annotation service can resolve the compiled `@jpahd/repository-core/git` entry:
 
 ```sh
 npm run build
