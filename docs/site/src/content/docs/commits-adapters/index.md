@@ -3,27 +3,31 @@ title: Connecting a reader to git-chat
 description: Bind an authorized repository to a read-only provider and inspect the requests it makes to git-chat.
 ---
 
-The [history reader](/commits-core/) asks a provider to resolve a ref, page
-through commits and load a selection. To use git-chat, the host supplies two
-things: a connection it trusts and a repository the user can read.
+When the checkout is on another machine, the [history reader](/commits-core/)
+can ask a git-chat server for commits instead of running Git locally.
+The reader still works with branches, pages and patches. Two functions adapt
+those operations to the server's remote procedure calls (RPCs):
 
 1. [`createGitChatReadingTransport`](/commits-adapters/api/git-chat-transport/functions/creategitchatreadingtransport/)
-   wraps the host's fetch function. It restricts RPCs and bounds response bytes.
+   wraps your application's fetch function. It limits which requests can go
+   out and how much data can come back.
 2. [`createGitChatCommitsProvider`](/commits-adapters/api/git-chat/functions/creategitchatcommitsprovider/)
-   binds that transport to a `repoId`, a default ref and a local scope. Pass
-   the result to `reader.configure(provider, { ref })`, or pass `undefined`
-   as the location to use the provider's default.
+   tells the reader which repository to use over that connection. Pass the
+   result to `reader.configure(provider, { ref })`. To start on the provider's
+   default branch, use `reader.configure(provider, undefined)`.
 
-`repoId` goes to the server. `scope.key` stays with the reader and identifies
-which binding issued a read. Neither is proof of access. Replace the provider
-when switching repositories or accounts, even if a branch has the same name.
+The server uses `repoId` to identify a repository. The reader uses a separate
+local key, `scope.key`, to recognize responses that belong to this connection.
+Neither key proves the user has access. Replace the provider when switching
+repositories or accounts, even if both repositories have a branch named `main`.
 
 ## Trace a read without a server
 
-After [building the workspace](/#compare-a-file-with-head), save this as
-`connection.mjs` in the Repokit root and run `node connection.mjs`. The injected
-fetch handles just the history requests used below. It never makes a network
-request or reads credentials.
+After [building the workspace](/#run-the-examples), save this as
+`connection.mjs` in the Repokit root and run `node connection.mjs`.
+The example supplies a local fetch function that records what the provider
+would send and returns a sample response. Look at `requests` to see why
+reading one file's history takes two calls.
 
 ```js
 import assert from "node:assert/strict";
@@ -75,26 +79,28 @@ than at the branch tip.
 
 To exercise the full reader with branch discovery, pagination, a first-parent
 diff and refresh, run `node examples/commits-reader.mjs`. That example also
-uses an in-process fixture.
+simulates the server locally.
 
 ## Which requests cross the connection?
 
 - `describe` returns the configured `initialRef` locally.
-- `listRefs` calls `ListBranches`. Use the returned selector for navigation,
-  not the display name. The adapter rejects duplicate selectors and ambiguous
-  names from older servers rather than guessing a namespace.
+- `listRefs` calls `ListBranches`. Navigate with the returned selector
+  (for example, `refs/heads/main`), not the display name (`main`). A tag
+  could have the same name. The adapter rejects duplicate selectors and
+  ambiguous names from older servers.
 - `resolve`, `list` and `commit` use `ListCommits`. Exact lookups must return
-  the requested full ID. The catalog's tag object ID need not be a commit ID.
+  the requested full ID. A tag may point to a tag object rather
+  than directly to a commit.
 - `diff` first looks up the exact commit, then calls `GetDiff` with its first
   parent as the base. For a root, the request uses an empty `fromRef`. The
   response must identify the expected endpoints.
 
-A changed-file row marked `truncated` establishes a partial comparison.
-Otherwise completeness is `unknown`, not `complete`. A mode-only change can
-have file rows without patch text; the adapter preserves those rows rather
-than declaring the comparison empty.
+If any changed file is marked `truncated`, you know the comparison is
+partial. Otherwise completeness is `unknown`, not `complete`. Don't use an
+empty patch to conclude that nothing changed. For example, making a script
+executable can change its file mode without changing a single line.
 
-## Use a host connection
+## Connect to a server
 
 Choose an approved HTTP(S) base URL without credentials, query or fragment.
 Supply a fetch function that applies the host's authentication policy and
@@ -111,5 +117,5 @@ silently broaden the request.
 The [adapter package](/commits-adapters/api/overview/) has no root import or
 built-in native Git provider. Its RPC entries require matching commits-core,
 git-chat-protocol, Protobuf, Connect and Connect-web peers. Keep one copy of
-the [wire descriptors](/git-chat-protocol/). TypeScript users need standard fetch declarations for
-Connect, even when running under Node without a browser.
+the [protocol descriptors](/git-chat-protocol/). Connect needs TypeScript's
+standard fetch declarations even when running under Node without a browser.

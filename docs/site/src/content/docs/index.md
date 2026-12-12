@@ -1,22 +1,54 @@
 ---
 title: Reading a repository
-description: Read a file at a Git commit and compare it with a working-tree preview.
+description: Why Repokit keeps track of the version you read, and how to compare a committed file with local edits.
 ---
 
-[`@jpahd/repository-core`](/api/repository-core/overview/) reads Git objects
-from a local repository. Its root entry reads committed content. The
-[`/workspace` entry](/api/workspace/overview/) reads the index and working
-tree, including changes you haven't committed.
+Repokit is a set of JavaScript and TypeScript libraries for reading Git
+repositories, keeping private notes on code and choosing what to share with
+an agent.
 
-## Compare a file with HEAD
+## Why Repokit?
 
-Use Node.js 22+ and Git 2.45+ with a trusted checkout. The packages are
-unpublished. From the Repokit root, build the workspaces:
+In several projects, I've tried to use Git to give coding agents better
+context about a codebase. None of those projects turned into a tool I
+wanted to use day to day.
+
+Some of the pieces were worth keeping, though. As the projects changed,
+I made a point of holding on to the abstractions that seemed to work.
+
+Repokit is my attempt to make those pieces easy to use in other projects.
+I want to be able to pick the libraries I need for the next experiment
+without having to rebuild the same foundation every time.
+
+## Run the examples
+
+The two examples below use only `@jpahd/repository-core`. You'll compare
+the committed README with the copy on disk, then search for a file and read
+it at the same commit.
+
+Use Node.js 22+, npm and Git 2.45+. The packages aren't published to npm.
+Run these commands once in a trusted [Repokit checkout](https://github.com/pders01/repokit):
 
 ```sh
 npm ci --ignore-scripts
 npm run build
 ```
+
+For an example that combines three packages, run
+`node examples/repository-review.mjs`. It creates a temporary repository,
+[follows a note after an edit](/source-annotations/) and checks that a
+[prompt built from the original file](/context-records/) cites that version
+without including the note.
+
+## Compare a file with HEAD
+
+To see the last committed README once, `git show HEAD:README.md` is enough.
+To compare it with local edits and refer back to it later, keep the commit ID.
+
+`HEAD` normally identifies the commit you have checked out. The **working
+tree** is the set of files on disk, including uncommitted edits.
+[`@jpahd/repository-core`](/api/repository-core/overview/) reads the committed
+version; its [workspace functions](/api/workspace/overview/) read local state.
 
 Save the following code as `read.mjs` in the Repokit root, then run
 `node read.mjs`:
@@ -43,11 +75,15 @@ if (committed.binary || live.binary) {
 ```
 
 [`getRepositoryFile`](/api/repository-core/functions/getrepositoryfile/)
-returns two IDs. `ref` identifies the commit and `objectId` identifies the
-file contents. Edit `README.md` without committing and only the
+returns two IDs. `ref` identifies the commit. `objectId` identifies the
+**blob**, the Git object that stores the file's bytes. Committing a change
+to another file changes the commit ID but leaves this blob ID alone.
+
+On a clean checkout the example prints `Same decoded text: true`. Edit the
+README without committing and run the script again. Only the
 [working-tree preview](/api/workspace/functions/getworkspacefilepreview/)
-changes. Commit an unrelated file and the commit ID changes, but the blob ID
-stays the same.
+changes. To reopen the version you reviewed, save the repository, path and
+commit ID together.
 
 ## Search and read the same revision
 
@@ -91,11 +127,13 @@ Both can be true. Repeating the same bounded search isn't pagination.
 - **Concurrent edit:** Workspace status and file reads are separate observations.
   A file can change or disappear between calls. Use a commit for a repeatable read.
 
-The caller chooses and authorizes the repository. Local Git configuration and
-filters must be trusted. Path checks and output limits do not isolate an
-untrusted checkout.
+Your application decides who can read each repository. Git can run filters
+configured in the checkout, so only use native reads on repositories you trust.
 
-To attach a private note to the lines you read, see
-[Annotating source](/source-annotations/). The
-[repository API reference](/api/overview/) also covers history, diffs, blame,
-and lower-level Git and stream functions.
+## Local and remote reads
+
+For a local tool, the [repository API](/api/overview/) runs Git from Node.js.
+You don't need a server. If another process owns the checkout, a
+[history reader](/commits-core/) can instead request pages from
+[git-chat](/commits-adapters/). That connection doesn't give it access to
+your private notes.

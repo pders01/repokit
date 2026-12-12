@@ -3,24 +3,31 @@ title: Reading commit history
 description: Keep history pages on one revision, open a commit independently and distinguish retry from refresh.
 ---
 
-If a branch advances between pages, an offset into the new history can repeat
-or skip a commit. [`CommitsReaderState`](/commits-core/api/state/classes/commitsreaderstate/)
-resolves the ref once. Each page then uses the same full commit ID until the
-host requests a different history or explicitly refreshes it.
+Imagine reading one commit per page. Page one shows `Reviewed`. Before you
+open page two, someone pushes `New tip`. The second commit on the branch is
+now `Reviewed` again. You see the same commit twice.
 
-For a provider backed by RPC, see [Connecting a reader to git-chat](/commits-adapters/).
+[`CommitsReaderState`](/commits-core/api/state/classes/commitsreaderstate/)
+avoids this by looking up the branch once and keeping the resulting commit ID.
+This is the **pin**. Asking for another page keeps the pin. Refreshing asks
+where the branch points now.
 
-The host supplies a [provider](/commits-core/api/contracts/interfaces/commitsprovider/)
-and a [location](/commits-core/api/contracts/interfaces/commitslocation/).
-The reader publishes [snapshots](/commits-core/api/state/interfaces/readersnapshot/);
-it doesn't render a view or change a URL.
+The reader separates three jobs:
+
+- Your application chooses a [location](/commits-core/api/contracts/interfaces/commitslocation/):
+  the branch or commit to browse, an optional file and an optional selection.
+- A [provider](/commits-core/api/contracts/interfaces/commitsprovider/) supplies
+  the data. It might read from memory or [call git-chat](/commits-adapters/).
+- The reader gives your application a [snapshot](/commits-core/api/state/interfaces/readersnapshot/)
+  whenever the rows, selection or loading state changes. Your application
+  decides how to display it.
 
 ## Move a branch between pages
 
-After [building the workspace](/#compare-a-file-with-head), save this as
-`history.mjs` in the Repokit root and run `node history.mjs` with Node.js 22+.
-This in-memory provider returns one row per page. It supports just one branch
-and three synthetic commits, with the newest first.
+After [building the workspace](/#run-the-examples), save this as
+`history.mjs` in the Repokit root and run `node history.mjs`. The first half
+sets up a provider with three commits. In the `try` block, compare what
+`reader.more()` and `reader.refresh()` do after `tip = next`.
 
 ```js
 import assert from "node:assert/strict";
@@ -92,29 +99,36 @@ try {
 }
 ```
 
-The provider uses `revision.commit`, not `tip`, to calculate the offset. The
-reader requests up to 80 rows per page and retains at most 400. If `hasMore`
-is false, check `limitNotice` before telling a reader they've reached the end.
+You should see `Reviewed` and `Root`, then `New tip`. Page two starts from the
+same commit as page one and skips the row you already saw. Only the refresh
+picks up the new commit.
 
-## Restore history or open a detail
+The reader requests up to 80 rows per page and keeps at most 400. When
+`hasMore` is false, check `limitNotice`: reaching the reader's limit is
+different from reaching the end of Git history.
 
-A location has two independent commit IDs. `anchor` fixes the start of the
-history. `commit` selects a detail, even outside the loaded rows. To save the
-first view from the example, use `{ ref, anchor: first.revision.commit }`.
-Add `commit: root` to inspect the root without moving that starting point.
+## Restore a history view or inspect a commit
+
+A reader might be looking at yesterday's branch tip while inspecting a
+commit from last month. To restore both choices, save two IDs:
+
+- `anchor` sets the starting commit for history. In the example, save
+  `first.revision.commit` to get back to `Reviewed`.
+- `commit` selects the commit to inspect. It doesn't have to be on the
+  current page. For example, `{ ref, anchor: start, commit: root }` keeps
+  the list at `Reviewed` and opens `Root`.
 
 Use [`locationSearch`](/commits-core/api/contracts/functions/locationsearch/)
 and [`locationFromSearch`](/commits-core/api/contracts/functions/locationfromsearch/)
-to round-trip these fields and the optional path. The query contains no
-repository identity or permission. Bind the provider separately and validate
-any [intent](/commits-core/api/contracts/interfaces/commitsintentdetail/)
-against the active reader and scope before acting on it.
+to save and restore those choices in a URL. The URL doesn't choose a
+repository or grant access. Before handling an [action from a view](/commits-core/api/contracts/interfaces/commitsintentdetail/),
+check that it still refers to the active reader and repository.
 
-A detail read looks up the exact commit without a path filter, then requests
-its first-parent patch with the filter. A root uses the empty tree. The example
-provider has no patches: selecting a commit can therefore populate `selected`
-while `detailError` reports a failure. Check `detailLoading` separately from
-`loading`.
+The reader first loads the selected commit's metadata without a path filter.
+It then asks for the changes relative to the first parent, applying any path
+filter to that patch. For a root commit it compares against an empty tree.
+The example provider has no patches. You can still see the commit metadata
+in `selected` even when `detailError` reports a patch failure.
 
 ## Interpret a patch
 
@@ -132,12 +146,13 @@ rejects the cost of comparing words.
   failure. `retryDetail()` reloads the selection without restarting history.
 - `refresh()` drops the pin and saved anchor. Use it when the user wants the
   current branch tip, not as an automatic response to failure.
-- If `reloadRequired` is true, replace or unbind the incompatible provider.
-  Changing routes, retrying or reconnecting the same binding won't clear it.
-- Call `detach()` when the consumer goes away. On reconnect, call `attach()`
-  and `configure()` again. A timeout ends the local wait; it doesn't prove
-  the backend stopped working.
+- If `reloadRequired` is true, the provider doesn't support the required reads.
+  Replace it or unbind it. Changing the URL or retrying won't help.
+- Call `detach()` when closing a view. To reconnect, call `attach()` and
+  `configure()` again. A timeout stops the reader waiting. The server may
+  still be working.
 
-The change callback may run synchronously. Read the current snapshot inside it
-rather than assuming every notification completes a request. Each instance
-owns its operations; a superseded request cannot publish into a newer binding.
+The change callback can run before `configure()` returns. Read the current
+snapshot inside it and check `loading` for history and `detailLoading` for the
+selection. If you switch repositories while a read is in progress, its late
+response can't replace the new view.

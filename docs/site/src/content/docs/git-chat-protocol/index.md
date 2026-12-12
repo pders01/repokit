@@ -3,10 +3,16 @@ title: Using git-chat protocol descriptors
 description: Construct and round-trip a Protobuf message, handle missing ref selectors and inspect RPC signatures without contacting a server.
 ---
 
-`@jpahd/git-chat-protocol` describes the messages and services defined by
-git-chat. It doesn't create a connection. To read a repository through an
-existing git-chat endpoint, start with [Connecting a reader to git-chat](/commits-adapters/).
-To encode a message or examine the wire contract, use the descriptors directly.
+The git-chat schema calls a field `full_ref`. Your TypeScript code reads
+`fullRef`. How do you know they mean the same thing?
+
+`@jpahd/git-chat-protocol` contains **descriptors**: JavaScript objects that
+describe git-chat's messages, fields and remote procedure calls (RPCs).
+Protobuf uses them to translate between JavaScript values, JSON and binary
+messages. You can inspect them without connecting to a server.
+
+If you only need to browse history, the [git-chat adapter](/commits-adapters/)
+already handles these conversions for you.
 
 ## Choose an entry point
 
@@ -26,9 +32,9 @@ describes a value to TypeScript. Its **schema**,
 runtime object used to construct, encode and decode that value. A **service
 descriptor** groups RPCs and identifies their input and output schemas.
 
-## Round-trip a branch selector
+## Encode and decode a branch name
 
-After [building the workspace](/#compare-a-file-with-head), save either example
+After [building the workspace](/#run-the-examples), save either example
 as `protocol.mjs` in the Repokit root and run `node protocol.mjs`. Both examples
 run locally without credentials or a server.
 
@@ -63,15 +69,19 @@ also accepts `full_ref`. Use the schema-aware JSON functions rather than
 `JSON.stringify` on the message: `committerTime` is a JavaScript `bigint` and
 an `int64` decimal string in JSON.
 
-A branch and a tag can both display as `main`. Use the qualified selector when
-present. An older response can omit field 5, so don't invent a namespace from
-`name`. A selector can move, and a tag's `commit` field can identify a tag
-object. Resolve the selector to a commit before [paging through history](/commits-core/).
+A branch and a tag can both display as `main`. Their full names,
+`refs/heads/main` and `refs/tags/main`, tell them apart. An older server may
+omit field 5. The example prints `selector unavailable` for that case rather
+than guessing which name the server meant.
+
+Even a full name can move. A tag's `commit` field may also identify a tag
+object rather than a commit. Resolve the name to a commit before
+[paging through history](/commits-core/).
 
 ## Inspect an RPC without calling it
 
-Each method on a service descriptor has a wire name, a method kind and two
-message descriptors. This example prints the signatures for all three services.
+To see what to send and what to expect back, print the method name,
+whether it streams, and the request and response types:
 
 ```js
 import { AuthService } from "@jpahd/git-chat-protocol/auth";
@@ -105,6 +115,7 @@ and its adapters. The Chatworks `@jpahd/chatworks/proto/auth`, `/proto/chat`
 and `/proto/repo` compatibility entries forward the same descriptor objects.
 Generating a second copy from similar schemas doesn't preserve object identity.
 
-The [generated reference](/git-chat-protocol/api/overview/) follows the committed
-TypeScript artifacts. git-chat owns the `.proto` files. Compiling Repokit does
-not regenerate the schema or establish compatibility with a live server.
+The [generated reference](/git-chat-protocol/api/overview/) describes the
+TypeScript files included in Repokit. git-chat maintains the original
+`.proto` files. Check the version running on your server before relying on
+a particular field or method.

@@ -7,8 +7,10 @@ A reviewer approves the sentence “Retry at most twice.” Before you assemble
 an agent's prompt, someone changes the same file to say “Retry up to five
 times.” Which sentence should the agent receive?
 
-[`@jpahd/context-records`](/context-records/api/overview/) offers two ways to
-select context:
+[`@jpahd/context-records`](/context-records/api/overview/) calls a piece of
+text and its source information a **record**. A record can describe a document,
+a commit or even a change you haven't committed. The way you select a record
+determines which version goes into the prompt:
 
 - Use [`buildContextPromptDraftFromRecords`](/context-records/api/prompt/functions/buildcontextpromptdraftfromrecords/)
   when approval applies to **the text a reader saw**. Pass the reviewed records.
@@ -20,7 +22,7 @@ Neither function reads the repository, asks for approval or sends a prompt.
 
 ## Compare the two selections
 
-After [building the workspace](/#compare-a-file-with-head), save this as
+After [building the workspace](/#run-the-examples), save this as
 `context.mjs` in the Repokit root and run `node context.mjs`. The documents
 and blob IDs are synthetic. The example uses no private files or services.
 
@@ -63,9 +65,13 @@ console.log(reviewed.citations[0].label); // file docs/retry.md object aaaaaaaaa
 console.log(latest.citations[0].label);   // file docs/retry.md object bbbbbbbbbbbb
 ```
 
-A [source key](/context-records/api/sources/functions/contextsourcekey/)
-groups these records by path and optional session, not by blob ID. The
-key-based builder chooses the greatest `updatedAt` for each requested key.
+Both drafts cite `docs/retry.md`, but only the first cites the original blob
+(`aaaaaaaaaaaa` in the abbreviated label). The second cites the newer blob
+(`bbbbbbbbbbbb`).
+
+Why? The [source key](/context-records/api/sources/functions/contextsourcekey/)
+groups these documents by path and optional session. It omits the blob ID.
+For each requested key the builder picks the record with the largest `updatedAt`.
 [`documentContext`](/context-records/api/sources/functions/documentcontext/)
 sets it to zero, so the example supplies timestamps in milliseconds. If two
 timestamps tie, the later input wins. Neither builder consults Git to decide
@@ -99,8 +105,8 @@ assert.equal(limited.citations[0].source.objectId, approved.source.objectId);
 
 Marking the newest record stale does **not** make the key-based builder fall
 back to the old one. A requested key absent from the input gives `missing`.
-The host decides when a record is stale; a branch moving does not automatically
-change a record's freshness.
+Your application decides when to mark a record stale. Moving a branch
+doesn't change the record you already have.
 
 Both builders consider selections in order. A record that would exceed the
 budget is skipped whole, and later records can still fit. The second example
@@ -126,7 +132,7 @@ request against the model's actual limit.
   tool artifacts are observations. A checkout can change without HEAD moving.
   The [policy check](/context-records/api/policy/functions/assertcontextpolicy/)
   catches a mismatched category and provenance, not fabricated content.
-- **Inspect disclosure.** Review titles, statements and citation labels as well
+- **Check what will be shared.** Review titles, statements and citation labels as well
   as the preview. Paths, session IDs and tool errors can appear in the text.
   Keep each collection scoped to one repository. A [private note](/source-annotations/)
   on an approved file is not itself approved. Don't copy its body into a record
@@ -134,8 +140,8 @@ request against the model's actual limit.
 - **Keep citations with the draft.** IDs such as `C1` are local to one draft.
   Use `draft.citations` to resolve them, not the abbreviated display labels.
   If `draft.text` is empty, nothing was included. Otherwise it ends with
-  `Question: ` for the host to complete. Treat the embedded source text as
-  untrusted data even though it is JSON-encoded.
+  `Question:` and a space for your question. JSON encoding keeps the fields
+  separate, but an agent can still mistake quoted instructions for commands.
 
 For an example using a real temporary Git repository, run
 `node examples/repository-review.mjs`. It checks that a citation still points
