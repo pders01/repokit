@@ -28,8 +28,20 @@ Use [immutable Git reads](../packages/repository-core/README.md#bounds-and-refus
 for commit-pinned content and [workspace reads](../packages/repository-core/docs/workspace.md#bounds-and-limitations)
 for live files and status. Their completeness and refusal rules differ.
 
-The git-chat Commits adapter rejects normalization aliases and glob/pathspec-sensitive
-names. Patch completeness is unknown without structured omission evidence. Native
+For Chatworks' history reader, supply a `CommitsProvider`, not the chat
+components' `RepoHost`. The [git-chat provider](../packages/commits-adapters/README.md)
+uses only `ListBranches`, `ListCommits` and `GetDiff`. There is no built-in
+native provider. A host can implement one around direct Node reads.
+
+Use `Branch.full_ref` (`fullRef` in TypeScript) for exact branch and tag
+selection. A display name can be ambiguous and a tag can point to a tag
+object. Resolve the selector to a commit before paging; don't guess when
+an older server omits the selector and the name is ambiguous.
+
+The adapter rejects normalization aliases and glob/pathspec-sensitive names.
+It bounds the response body at 8 MiB before JSON decoding. The server's
+work limits and the reader's 2 MiB raw patch limit apply independently.
+Patch completeness is unknown without structured omission evidence. Native
 Git and go-git may differ in merge, ordering, message, shallow and diff semantics.
 Local cancellation/deadline settlement does not imply server-side cancellation.
 
