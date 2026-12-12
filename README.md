@@ -119,6 +119,18 @@ npm run docs:build  # static site and search index in docs/site/dist/
 npm --prefix docs/site run preview  # preview the build with search
 ```
 
+The production build checks internal links and heading anchors. To preview
+the GitHub Pages version, set `DOCS_URL` for both commands:
+
+```sh
+DOCS_URL=https://pders01.github.io/repokit/ npm run docs:build
+DOCS_URL=https://pders01.github.io/repokit/ npm --prefix docs/site run preview
+```
+
+Open <http://127.0.0.1:4173/repokit/>. Pull requests and pushes to `main`
+check this build without publishing it. To publish, select **GitHub Actions**
+as the Pages source, then manually run **Deploy documentation** on `main`.
+
 Edit guides in `docs/site/src/content/docs/` and API comments in each package's
 `src/` directory. Restart the dev server after changing comments. The generated
 `api/` directories are replaced on each build.

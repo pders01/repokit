@@ -1,7 +1,24 @@
+import { unified } from "@astrojs/markdown-remark";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
-import { OptionDefaults } from "typedoc";
+import starlightLinksValidator from "starlight-links-validator";
 import { createStarlightTypeDocPlugin } from "starlight-typedoc";
+import { OptionDefaults } from "typedoc";
+import { visit } from "unist-util-visit";
+
+const site = new URL(process.env.DOCS_URL || "http://127.0.0.1:4173/");
+const base = site.pathname.replace(/\/?$/, "/");
+
+// Starlight and TypeDoc include the base already. Plain Markdown links don't.
+function guideLinks() {
+  return (tree) => {
+    visit(tree, ["link", "definition", "image"], (node) => {
+      if (/^\/(?!\/)/.test(node.url) && !node.url.startsWith(base)) {
+        node.url = base + node.url.slice(1);
+      }
+    });
+  };
+}
 
 const references = [
   {
@@ -50,6 +67,9 @@ const references = [
 });
 
 export default defineConfig({
+  site: site.origin,
+  base,
+  markdown: { processor: unified({ remarkPlugins: [guideLinks] }) },
   server: { host: "127.0.0.1", port: 4173 },
   integrations: [
     starlight({
@@ -64,7 +84,7 @@ export default defineConfig({
         { label: "Using git-chat protocol descriptors", link: "/git-chat-protocol/" },
         ...references.map(({ sidebar }) => sidebar),
       ],
-      plugins: references.map(({ plugin }) => plugin),
+      plugins: [...references.map(({ plugin }) => plugin), starlightLinksValidator()],
     }),
   ],
 });
