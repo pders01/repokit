@@ -1,10 +1,18 @@
+/**
+ * Import from `@jpahd/context-records/policy` to check a record's declared
+ * provenance and obtain a display label. These checks do not authorize access.
+ *
+ * @module policy
+ */
 import type { ContextRecord, ContextProvenance } from "./context-sources.js";
 
+/** How to distinguish authored sources, summaries and observations when presenting a record. */
 export type ContextPresentationKind =
   | "canonical-source"
   | "derived-annotation"
   | "observed-state";
 
+/** Presentation metadata for one record. It never grants permission to edit the checkout. */
 export interface ContextPolicy {
   authority: ContextProvenance;
   presentation: ContextPresentationKind;
@@ -33,11 +41,25 @@ const policies: Record<ContextProvenance, ContextPolicy> = {
   },
 };
 
+/**
+ * Get a fresh copy of the presentation policy for a record.
+ * @param record - A record with provenance appropriate to its category.
+ * @returns Authority, presentation kind, human-readable label and write restriction.
+ * @throws If {@link assertContextPolicy} rejects the record.
+ */
 export function contextPolicy(record: ContextRecord): ContextPolicy {
   assertContextPolicy(record);
   return { ...policies[record.provenance] };
 }
 
+/**
+ * Check that documents and commits are canonical, session outcomes are derived,
+ * and changes, branches and artifacts are observed.
+ *
+ * @param record - A typed record from the host, not arbitrary JSON.
+ * @throws For an unknown category or mismatched provenance. A successful check
+ * does not verify the source, freshness, accuracy or permission to share it.
+ */
 export function assertContextPolicy(record: ContextRecord): void {
   const expected = expectedProvenance(record);
   if (record.provenance !== expected) {

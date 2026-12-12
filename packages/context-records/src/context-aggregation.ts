@@ -1,3 +1,9 @@
+/**
+ * Import from `@jpahd/context-records/aggregation` to inspect the history of
+ * each source without losing superseded records.
+ *
+ * @module aggregation
+ */
 import { assertContextPolicy } from "./context-policy.js";
 import { contextCitationKey } from "./context-source-identity.js";
 import {
@@ -7,37 +13,55 @@ import {
   type ContextStatement,
 } from "./context-sources.js";
 
+/** Whether a record remains in the group's current set. This is independent of freshness. */
 export type ContextRecordDisposition = "current" | "superseded";
+
+/** A later equivalent record replaces a duplicate; a newer summary can also replace different derived text. */
 export type ContextSupersessionReason =
   | "newer-derived-record"
   | "duplicate-derived-content"
   | "duplicate-source-content";
 
+/** One record and its disposition within a single source group's history. */
 export interface ContextChronologyEntry {
   record: ContextRecord;
   disposition: ContextRecordDisposition;
+  /** Zero-based index in this group's chronology, not in the input array. */
   position: number;
+  /** Index of the replacing entry, which may itself have been superseded. */
   supersededByPosition?: number;
   reason?: ContextSupersessionReason;
 }
 
+/** Revisions and observations that share a source key. */
 export interface ContextSourceGroup {
+  /** Stable grouping key. It need not identify a specific revision. */
   key: string;
+  /** Source of the last entry in chronology, not necessarily the one a user approved. */
   source: ContextSource;
+  /** Oldest first, preserving input order for equal timestamps. */
   chronology: readonly ContextChronologyEntry[];
+  /** All non-superseded entries in chronological order. This can include stale records. */
   current: readonly ContextRecord[];
 }
 
+/** Two views over the same records, neither of which implies approval for a prompt. */
 export interface ContextAggregation {
+  /** Groups ordered by newest update first, then by key. */
   groups: readonly ContextSourceGroup[];
+  /** Non-superseded records across all groups, newest first. */
   currentRecords: readonly ContextRecord[];
 }
 
 /**
- * Groups context by stable source identity without discarding chronology.
- * Newer derived records supersede older derived text, and exact duplicates
- * collapse. Changed canonical and observed records remain current so aggregation
- * cannot silently erase authored or durable facts.
+ * Group records by source key and mark superseded entries without deleting them.
+ * Equivalent content includes freshness and citation identities, not just
+ * visible text. Distinct canonical records and observations can remain current
+ * together. Only the newest derived summary in each group remains current.
+ *
+ * @param records - Records from one repository. Later input wins timestamp ties.
+ * @returns Per-source histories and a combined view of non-superseded records.
+ * @throws If a record's category and provenance disagree.
  */
 export function aggregateContextRecords(
   records: readonly ContextRecord[],
