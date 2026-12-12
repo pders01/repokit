@@ -111,5 +111,5 @@ silently broaden the request.
 The [adapter package](/commits-adapters/api/overview/) has no root import or
 built-in native Git provider. Its RPC entries require matching commits-core,
 git-chat-protocol, Protobuf, Connect and Connect-web peers. Keep one copy of
-the wire descriptors. TypeScript users need standard fetch declarations for
+the [wire descriptors](/git-chat-protocol/). TypeScript users need standard fetch declarations for
 Connect, even when running under Node without a browser.

@@ -81,6 +81,7 @@ by TypeDoc from the packages' public entry points:
 - [Building context from approved records](docs/site/src/content/docs/context-records/index.md)
 - [Reading commit history](docs/site/src/content/docs/commits-core/index.md)
 - [Connecting a reader to git-chat](docs/site/src/content/docs/commits-adapters/index.md)
+- [Using git-chat protocol descriptors](docs/site/src/content/docs/git-chat-protocol/index.md)
 
 Use Node 22.23.4+ and build the workspace after the root install so TypeDoc
 can resolve compiled dependencies between packages:
