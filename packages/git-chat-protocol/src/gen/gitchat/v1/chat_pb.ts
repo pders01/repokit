@@ -190,10 +190,8 @@ export type ChatMessage = Message<"gitchat.v1.ChatMessage"> & {
   createdAt: bigint;
 
   /**
-   * Files the user attached when sending this turn. Only populated on
-   * user turns. `data` is included on transcript fetches so the UI can
-   * render thumbnails inline without a second round-trip; day-one
-   * upload caps keep the payload small.
+   * Attachments are present only on user turns. Transcript responses
+   * include the attachment data.
    *
    * @generated from field: repeated gitchat.v1.Attachment attachments = 9;
    */
@@ -414,15 +412,9 @@ export type SendMessageRequest = Message<"gitchat.v1.SendMessageRequest"> & {
   text: string;
 
   /**
-   * Edit / regenerate hook. When non-empty, the server deletes this
-   * message and every message after it from the session before
-   * appending `text` as a new user turn. Covers two UX flows:
-   *   - Edit a user message: client sends replace_from_message_id =
-   *     old user id, text = new user text. Old pair gets replaced.
-   *   - Regenerate an assistant response: client sends
-   *     replace_from_message_id = preceding user id, text = same
-   *     preceding user text. The old user+assistant pair is dropped
-   *     and a fresh turn runs against identical input.
+   * If set, delete this message and every later message before appending
+   * the new user turn. To edit or regenerate, supply the original user
+   * message ID and the revised or original input, respectively.
    *
    * @generated from field: string replace_from_message_id = 4;
    */
@@ -446,8 +438,8 @@ export const SendMessageRequestSchema: GenMessage<SendMessageRequest> = /*@__PUR
   messageDesc(file_gitchat_v1_chat, 11);
 
 /**
- * MessageChunk is the server-streamed response shape. Exactly one chunk
- * per call carries Done; subclient code should terminate on that marker.
+ * MessageChunk carries a streamed response. Done terminates a successful
+ * stream. A transport error may end the stream before Done.
  *
  * @generated from message gitchat.v1.MessageChunk
  */
@@ -465,7 +457,7 @@ export type MessageChunk = Message<"gitchat.v1.MessageChunk"> & {
     case: "token";
   } | {
     /**
-     * terminal chunk, always present
+     * terminal chunk
      *
      * @generated from field: gitchat.v1.Done done = 2;
      */
@@ -506,10 +498,7 @@ export type MessageChunk = Message<"gitchat.v1.MessageChunk"> & {
     case: "toolCall";
   } | {
     /**
-     * Result of a prior ToolCall. One ToolResult per ToolCall, in
-     * the same order. Sent on the wire so the UI can render the
-     * call-and-result pair inline without needing a second round-
-     * trip to fetch it.
+     * Result of a prior ToolCall, in call order.
      *
      * @generated from field: gitchat.v1.ToolResult tool_result = 6;
      */
@@ -517,12 +506,8 @@ export type MessageChunk = Message<"gitchat.v1.MessageChunk"> & {
     case: "toolResult";
   } | {
     /**
-     * Reasoning-model chain-of-thought delta. Streams alongside
-     * normal token chunks for models that emit a separate
-     * thinking / reasoning_content channel (Qwen3, DeepSeek-R1,
-     * Claude with extended thinking, …). The UI surfaces these in a
-     * collapsible "thinking" region above the reply so the trace is
-     * visible but not mixed into the assistant's prose.
+     * Incremental reasoning output from models that emit a separate
+     * channel. Not part of the assistant's reply text.
      *
      * @generated from field: string thinking = 7;
      */
@@ -572,10 +557,8 @@ export const ToolCallSchema: GenMessage<ToolCall> = /*@__PURE__*/
   messageDesc(file_gitchat_v1_chat, 13);
 
 /**
- * ToolResult carries a tool handler's output back to the UI (and in
- * history replays, back to the model). is_error indicates the handler
- * raised an error; the content still carries the rendered error
- * message so the model can adapt.
+ * ToolResult carries tool output. On failure is_error is true and
+ * content describes the error.
  *
  * @generated from message gitchat.v1.ToolResult
  */
@@ -624,11 +607,8 @@ export type Started = Message<"gitchat.v1.Started"> & {
   sessionId: string;
 
   /**
-   * Soft degradations the server applied to the request before
-   * calling the LLM. Each entry is a plain-text line the UI should
-   * surface alongside the turn — for example "images stripped because
-   * model X does not support vision". The stream still runs to
-   * completion; warnings never fail the request.
+   * Nonfatal changes to the request before model invocation, such as
+   * omitting images for a model that does not support vision.
    *
    * @generated from field: repeated string warnings = 3;
    */
@@ -643,9 +623,7 @@ export const StartedSchema: GenMessage<Started> = /*@__PURE__*/
   messageDesc(file_gitchat_v1_chat, 15);
 
 /**
- * KnowledgeCardHit carries a cached answer from the knowledge base.
- * The client renders it like an assistant turn but with a visual badge
- * indicating it came from cache, not a fresh LLM call.
+ * KnowledgeCardHit carries a cached answer rather than a new model reply.
  *
  * @generated from message gitchat.v1.KnowledgeCardHit
  */
@@ -1278,8 +1256,8 @@ export const ChatService: GenService<{
     output: typeof GetCardResponseSchema;
   },
   /**
-   * SummarizeActivity returns an LLM-generated summary of recent repo
-   * activity for the chat dashboard.
+   * SummarizeActivity requests a summary of recent repository activity
+   * and suggested follow-up questions. This may invoke a model.
    *
    * @generated from rpc gitchat.v1.ChatService.SummarizeActivity
    */

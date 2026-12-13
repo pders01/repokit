@@ -345,14 +345,12 @@ export const AuthModeSchema: GenEnum<AuthMode> = /*@__PURE__*/
  *      out-of-band `ssh -p 2222 host pair CODE` → server emits Paired
  *      event on the stream → Claim sets the cookie.
  *
- *   2. Solo-local: the binary was started with `git-chat local`, which
- *      printed a claim URL with a short-lived token. The browser fetches
- *      the SPA, reads the token from the URL, and calls LocalClaim to
- *      trade it for a session cookie.
+ *   2. Solo-local: exchange the short-lived token printed by
+ *      `git-chat local` for a session cookie using LocalClaim.
  *
  * Session cookies are HttpOnly + SameSite=Strict and set on the HTTP
- * response of Claim / LocalClaim. The RPC bodies themselves are empty on
- * success — the cookie is the only side effect.
+ * response of Claim / LocalClaim. The response body identifies the
+ * authenticated principal.
  *
  * @generated from service gitchat.v1.AuthService
  */
@@ -372,8 +370,8 @@ export const AuthService: GenService<{
   /**
    * WatchPairing is a server stream that emits exactly one terminal event:
    * Paired (success) or Expired (TTL exceeded). The stream closes after
-   * emitting its event. The browser must call Claim with the Paired event's
-   * claim_token to actually establish the session.
+   * emitting its event. Call Claim with the Paired event's claim_token
+   * to establish the session.
    *
    * @generated from rpc gitchat.v1.AuthService.WatchPairing
    */
@@ -408,8 +406,7 @@ export const AuthService: GenService<{
   },
   /**
    * Whoami returns the current principal from the session cookie, or an
-   * empty principal if unauthenticated. Does not 401 on missing auth —
-   * callers use it to decide whether to show the pairing view or the app.
+   * empty principal if unauthenticated. A missing cookie is not an error.
    *
    * @generated from rpc gitchat.v1.AuthService.Whoami
    */
@@ -419,8 +416,7 @@ export const AuthService: GenService<{
     output: typeof WhoamiResponseSchema;
   },
   /**
-   * Logout invalidates the current session cookie server-side and instructs
-   * the browser to clear it via Set-Cookie with Max-Age=0.
+   * Logout invalidates the session and expires the cookie via Set-Cookie.
    *
    * @generated from rpc gitchat.v1.AuthService.Logout
    */

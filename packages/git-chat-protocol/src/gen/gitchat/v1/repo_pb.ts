@@ -503,7 +503,7 @@ export type CommitEntry = Message<"gitchat.v1.CommitEntry"> & {
   body: string;
 
   /**
-   * parent commit SHAs (for graph rendering)
+   * parent commit IDs in Git order
    *
    * @generated from field: repeated string parent_shas = 11;
    */
@@ -639,10 +639,8 @@ export type CompareBranchesRequest = Message<"gitchat.v1.CompareBranchesRequest"
   headRef: string;
 
   /**
-   * detect_renames: when true, the server runs rename detection
-   * (similarity matrix over all added+deleted blobs). Expensive on
-   * wide diffs — clients set this on a second, background request
-   * after the initial fast render has landed.
+   * Rename detection compares added and deleted blobs and can be
+   * expensive for wide diffs.
    *
    * @generated from field: bool detect_renames = 4;
    */
@@ -752,7 +750,7 @@ export type GetDiffRequest = Message<"gitchat.v1.GetDiffRequest"> & {
   toRef: string;
 
   /**
-   * file path on the to side (required)
+   * path on the to side; empty for the entire change
    *
    * @generated from field: string path = 4;
    */
@@ -779,23 +777,16 @@ export type GetDiffRequest = Message<"gitchat.v1.GetDiffRequest"> & {
   fromPath: string;
 
   /**
-   * full_range: when true, skip the file-count and patch-byte caps
-   * that normally protect us from rendering huge branch-vs-branch
-   * diffs. Set by callers who picked an explicit range (compare-view)
-   * and need the complete diff. Per-file stats are always accurate
-   * regardless of this flag.
+   * Request the full range instead of the default capped patch.
+   * Hard work and response limits still apply.
    *
    * @generated from field: bool full_range = 7;
    */
   fullRange: boolean;
 
   /**
-   * files_only: when true (whole-commit path only), the server skips
-   * generating the aggregate unified patch and returns just the file
-   * list with per-file stats. Compare-view uses this on initial load
-   * so the sidebar populates without transferring a multi-megabyte
-   * patch no one has asked to see yet. Fetching the aggregate later
-   * is a second GetDiff with files_only=false.
+   * For a whole change, return file metadata and statistics without
+   * generating the aggregate unified patch.
    *
    * @generated from field: bool files_only = 8;
    */
@@ -835,7 +826,7 @@ export type GetDiffResponse = Message<"gitchat.v1.GetDiffResponse"> & {
   toCommit: string;
 
   /**
-   * true if the file is unchanged between refs
+   * true if there are no changes in scope
    *
    * @generated from field: bool empty = 4;
    */
@@ -1110,12 +1101,8 @@ export type GetFileChurnMapRequest = Message<"gitchat.v1.GetFileChurnMapRequest"
   untilTimestamp: bigint;
 
   /**
-   * Per-request override for the commit scan cap. Zero means "use the
-   * server default" (GITCHAT_MAX_CHURN_COMMITS). Non-zero is clamped
-   * against a hard safety ceiling on the server so a misbehaving
-   * client can't ask for a trillion commits. The frontend sends a
-   * large value when the user explicitly picks "all history" so those
-   * stats aren't capped at 5k on a 60k-commit repo.
+   * Override the commit scan cap. Zero uses GITCHAT_MAX_CHURN_COMMITS.
+   * The server enforces a hard upper bound.
    *
    * @generated from field: int32 max_commits = 5;
    */
@@ -1191,11 +1178,8 @@ export type GetFileChurnMapResponse = Message<"gitchat.v1.GetFileChurnMapRespons
   files: FileChurn[];
 
   /**
-   * Oldest commit reachable from ref (first_commit_timestamp) and
-   * newest (last_commit_timestamp). The client uses these as the
-   * slider's outer bounds so "all history" spans from the repo's
-   * initial commit — file.last_modified alone would clip the range
-   * to the oldest surviving file's last touch.
+   * Oldest and newest commit timestamps reachable from the ref,
+   * independent of the last modification times of individual files.
    *
    * @generated from field: int64 first_commit_timestamp = 2;
    */
@@ -1207,11 +1191,8 @@ export type GetFileChurnMapResponse = Message<"gitchat.v1.GetFileChurnMapRespons
   lastCommitTimestamp: bigint;
 
   /**
-   * Number of commits actually aggregated for this response, and
-   * whether the server's per-request cap was hit (meaning older
-   * commits in the requested window were skipped). Surfaced so the
-   * client can label the stats as "showing last N commits" instead
-   * of presenting partial sums as the repo's total truth.
+   * Number of commits aggregated, whether the scan reached its cap
+   * and the effective scan limit. Capped totals may omit older commits.
    *
    * @generated from field: int32 commits_scanned = 4;
    */
@@ -1228,11 +1209,8 @@ export type GetFileChurnMapResponse = Message<"gitchat.v1.GetFileChurnMapRespons
   maxCommitsScanned: number;
 
   /**
-   * Actual timestamp of the oldest commit the server walked for this
-   * response. On a capped scan this is newer than since_timestamp in
-   * the request; the client uses it to position the slider / since
-   * date at the true data boundary so "slider at left" never lies
-   * about showing all history while the server silently truncated.
+   * Timestamp of the oldest commit scanned. This may be newer than
+   * since_timestamp when the scan is capped.
    *
    * @generated from field: int64 effective_since_timestamp = 7;
    */
@@ -1814,9 +1792,8 @@ export const RepoService: GenService<{
     output: typeof ListTreeResponseSchema;
   },
   /**
-   * GetFile returns the contents of a blob at a given path under a given
-   * ref. Files larger than max_bytes are returned with content truncated
-   * and truncated=true so the UI can show a partial view.
+   * GetFile reads a blob at a given path and ref. When content exceeds
+   * the byte limit, the response includes a prefix and truncated=true.
    *
    * @generated from rpc gitchat.v1.RepoService.GetFile
    */
@@ -1826,8 +1803,7 @@ export const RepoService: GenService<{
     output: typeof GetFileResponseSchema;
   },
   /**
-   * ListCommits returns recent commits on a branch, newest first.
-   * Used by the commit-log view (third tab alongside chat and browse).
+   * ListCommits returns recent commits reachable from a ref, newest first.
    *
    * @generated from rpc gitchat.v1.RepoService.ListCommits
    */
@@ -1857,15 +1833,9 @@ export const RepoService: GenService<{
     output: typeof CompareBranchesResponseSchema;
   },
   /**
-   * GetDiff returns a unified diff for a single file between two refs.
-   * Introduced in M4 as the backend for chat-embedded diff primitives:
-   * the LLM emits `[[diff from=X to=Y path=Z]]` markers in its prose,
-   * the client detects them and calls this RPC to pull actual content.
-   *
-   * Empty from_ref defaults to the parent of to_ref (i.e. "what did
-   * this commit change to this file"). Empty to_ref defaults to HEAD.
-   * The returned diff is a plain text unified patch suitable for
-   * Shiki's `diff` grammar or the @pierre/diffs renderer.
+   * GetDiff compares two revisions for one file or the entire change.
+   * An empty to_ref selects HEAD. An empty from_ref selects the parent
+   * of to_ref, or the empty tree for a root commit.
    *
    * @generated from rpc gitchat.v1.RepoService.GetDiff
    */
