@@ -39,8 +39,9 @@ current provider binding and leaves `reloadRequired` set across route changes an
 reconnects. Configure a replacement provider or unbind to reset that state.
 
 `CommitEntry.authorTime` is bigint seconds since the Unix epoch. Plain data shapes
-are structurally compatible with Chatworks host data and git-chat wire values;
-they do not import either. State validation copies only declared fields and
+are structurally compatible with the Chatworks Connect adapter's commit and
+changed-file data and git-chat wire values. They import neither package.
+State validation copies only declared fields and
 freezes the resulting snapshots. The core validates path filters as strings and
 preserves their literal spelling; providers may refuse unsupported paths.
 `CommitsIntentDetail` describes UI-to-host intent only: it grants no navigation,
